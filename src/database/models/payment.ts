@@ -77,7 +77,6 @@ const paymentSchema = new Schema<IPayment>({
 
 // Index for faster queries
 paymentSchema.index({ userId: 1 });
-paymentSchema.index({ reference: 1 });
 paymentSchema.index({ status: 1 });
 
 export default mongoose.model<IPayment>('Payment', paymentSchema);
