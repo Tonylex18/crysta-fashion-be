@@ -23,16 +23,19 @@ const envSchema = z.object({
 		)
 		.optional(),
 	MONGODB_URI: z.string().optional(),
-	JWT_SECRET: z.string(),
-	FRONTEND_URL: z.string().refine((val) => {
-		try {
-			new URL(val);
-			return true;
-		} catch {
-			return false;
-		}
-	}, "Invalid URL format"),
-	PAYSTACK_SECRET_KEY: z.string(),
+	JWT_SECRET: z.string().optional(),
+	FRONTEND_URL: z
+		.string()
+		.refine((val) => {
+			try {
+				new URL(val);
+				return true;
+			} catch {
+				return false;
+			}
+		}, "Invalid URL format")
+		.optional(),
+	PAYSTACK_SECRET_KEY: z.string().optional(),
 	PAYSTACK_BASE_URL: z.string().optional(),
 });
 

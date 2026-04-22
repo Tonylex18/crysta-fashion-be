@@ -1,16 +1,19 @@
 import axios from "axios";
 
-const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY;
 const PAYSTACK_BASE_URL = process.env.PAYSTACK_BASE_URL || "https://api.paystack.co";
+const getPaystackSecretKey = () => {
+	const key = process.env.PAYSTACK_SECRET_KEY;
+	if (!key) {
+		throw new Error("PAYSTACK_SECRET_KEY is not defined in environment variables");
+	}
 
-if (!PAYSTACK_SECRET_KEY) {
-	throw new Error("PAYSTACK_SECRET_KEY is not defined in environment variables");
-}
-
-const paystackHeaders = {
-	Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-	"Content-Type": "application/json",
+	return key;
 };
+
+const getPaystackHeaders = () => ({
+	Authorization: `Bearer ${getPaystackSecretKey()}`,
+	"Content-Type": "application/json",
+});
 
 export const paystackService = {
 	initializeTransaction: async (params: {
@@ -19,6 +22,11 @@ export const paystackService = {
 		reference: string;
 		metadata?: Record<string, any>;
 	}) => {
+		const callbackUrlBase = process.env.FRONTEND_URL;
+		if (!callbackUrlBase) {
+			throw new Error("FRONTEND_URL is not defined in environment variables");
+		}
+
 		const response = await axios.post(
 			`${PAYSTACK_BASE_URL}/transaction/initialize`,
 			{
@@ -26,9 +34,9 @@ export const paystackService = {
 				amount: params.amount_kobo,
 				reference: params.reference,
 				metadata: params.metadata,
-				callback_url: `${process.env.FRONTEND_URL}/checkout/success`,
+				callback_url: `${callbackUrlBase}/checkout/success`,
 			},
-			{ headers: paystackHeaders }
+			{ headers: getPaystackHeaders() }
 		);
 
 		if (!response.data?.status) {
@@ -44,7 +52,7 @@ export const paystackService = {
 	verifyTransaction: async (reference: string) => {
 		const response = await axios.get(
 			`${PAYSTACK_BASE_URL}/transaction/verify/${reference}`,
-			{ headers: paystackHeaders }
+			{ headers: getPaystackHeaders() }
 		);
 
 		if (!response.data?.status) {
@@ -60,7 +68,7 @@ export const paystackService = {
 		perPage?: number;
 	}) => {
 		const response = await axios.get(`${PAYSTACK_BASE_URL}/refund`, {
-			headers: paystackHeaders,
+			headers: getPaystackHeaders(),
 			params,
 		});
 
@@ -84,7 +92,7 @@ export const paystackService = {
 			{
 				transaction: params.transaction,
 			},
-			{ headers: paystackHeaders }
+			{ headers: getPaystackHeaders() }
 		);
 
 		if (!response.data?.status) {
