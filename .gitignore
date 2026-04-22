@@ -3,5 +3,5 @@
 /coverage
 /logs
 /dist
-.env
 /src/generated/prisma
+.env
