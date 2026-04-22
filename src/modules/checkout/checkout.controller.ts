@@ -125,7 +125,7 @@ const persistUserAddress = async (
 			},
 		});
 
-		await prisma.$transaction(async (tx) => {
+			await prisma.$transaction(async (tx: any) => {
 			await tx.address.updateMany({
 				where: { userId },
 				data: { isDefault: false },

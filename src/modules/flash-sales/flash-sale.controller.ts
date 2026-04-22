@@ -100,7 +100,7 @@ export const createFlashSale = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: validationError });
     }
 
-    const flashSale = await prisma.$transaction(async (tx) => {
+    const flashSale = await prisma.$transaction(async (tx: any) => {
       if (payload.isEnabled) {
         await tx.flashSale.updateMany({
           where: { isEnabled: true },
@@ -169,7 +169,7 @@ export const updateFlashSale = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: validationError });
     }
 
-    const flashSale = await prisma.$transaction(async (tx) => {
+    const flashSale = await prisma.$transaction(async (tx: any) => {
       if (payload.isEnabled) {
         await tx.flashSale.updateMany({
           where: { isEnabled: true, NOT: { id } },

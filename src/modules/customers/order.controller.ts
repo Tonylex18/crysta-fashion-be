@@ -227,7 +227,7 @@ export const listOrders = async (req: Request, res: Response) => {
 			include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
 		});
 
-		const syncResults = await Promise.all(orders.map((order) => syncOrderRefundIfNeeded(order)));
+		const syncResults = await Promise.all(orders.map((order: any) => syncOrderRefundIfNeeded(order)));
 		if (syncResults.some(Boolean)) {
 			const refreshedOrders = await prisma.order.findMany({
 				where: role === Role.ADMIN ? {} : { userId },

@@ -487,7 +487,7 @@ export const deleteCategory = async (req: Request, res: Response) => {
     ]);
 
     if (productCount > 0 || subcategoryCount > 0) {
-      await prisma.$transaction(async (tx) => {
+      await prisma.$transaction(async (tx: any) => {
         await tx.product.updateMany({
           where: { categoryId: id },
           data: { categoryId: null },
@@ -647,7 +647,7 @@ export const getCategoryTree = async (req: Request, res: Response) => {
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
     });
 
-    const categoryIds = categories.map((category) => category.id);
+    const categoryIds = categories.map((category: any) => category.id);
 
     const productCounts = await prisma.product.groupBy({
       by: ["categoryId"],

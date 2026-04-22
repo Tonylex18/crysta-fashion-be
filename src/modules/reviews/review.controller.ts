@@ -130,13 +130,13 @@ export const listPendingReviews = async (req: Request, res: Response) => {
       orderBy: { createdAt: "desc" },
     });
 
-    const pending = orders.flatMap((order) => {
-      const reviewedKeys = new Set(order.reviews.map((review) => `${review.orderId}:${review.productId}`));
+    const pending = orders.flatMap((order: any) => {
+      const reviewedKeys = new Set(order.reviews.map((review: any) => `${review.orderId}:${review.productId}`));
 
       return order.items
-        .filter((item) => item.productId)
-        .filter((item) => !reviewedKeys.has(`${order.id}:${item.productId}`))
-        .map((item) => ({
+        .filter((item: any) => item.productId)
+        .filter((item: any) => !reviewedKeys.has(`${order.id}:${item.productId}`))
+        .map((item: any) => ({
           order_id: order.id,
           order_created_at: order.createdAt,
           product_id: item.productId,

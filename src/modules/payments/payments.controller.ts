@@ -25,7 +25,7 @@ const isRetryableError = (error: any) => {
 
 const finalizeOrder = async (reference: string, paystackData: any) => {
 	const execute = async () => {
-		return await prisma.$transaction(async (tx) => {
+			return await prisma.$transaction(async (tx: any) => {
 			logger.general.info(`txn.start finalizeOrder ${reference}`);
 
 			const checkout = await tx.checkout.findFirst({
@@ -121,7 +121,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 					userId: checkout.userId,
 					status: OrderStatus.PENDING_FULFILLMENT,
 					items: {
-						create: checkout.items.map((item) => ({
+						create: checkout.items.map((item: any) => ({
 							productId: item.productId,
 							name: item.name,
 							priceKobo: item.priceKobo,
@@ -242,7 +242,7 @@ export const paystackWebhook = async (req: Request, res: Response) => {
 
 			const isSuccess = event.event === "refund.processed";
 
-			await prisma.$transaction(async (tx) => {
+				await prisma.$transaction(async (tx: any) => {
 				await tx.refund.updateMany({
 					where: { paymentReference: reference },
 					data: {

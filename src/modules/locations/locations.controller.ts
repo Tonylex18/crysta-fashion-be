@@ -7,7 +7,7 @@ export const listStates = async (_req: Request, res: Response) => {
       orderBy: { name: "asc" },
     });
     return res.status(200).json({
-      states: states.map((state) => ({
+      states: states.map((state: any) => ({
         id: state.id,
         name: state.name,
         capital: state.capital ?? undefined,
@@ -26,7 +26,7 @@ export const listCitiesByState = async (req: Request, res: Response) => {
       orderBy: { name: "asc" },
     });
     return res.status(200).json({
-      cities: cities.map((city) => ({
+      cities: cities.map((city: any) => ({
         id: city.id,
         name: city.name,
         state_id: city.stateId,
@@ -55,7 +55,7 @@ export const listCitiesByStateName = async (req: Request, res: Response) => {
       orderBy: { name: "asc" },
     });
     return res.status(200).json({
-      cities: cities.map((city) => ({
+      cities: cities.map((city: any) => ({
         id: city.id,
         name: city.name,
         state_id: city.stateId,

@@ -83,7 +83,7 @@ export const listShippingRatesController = async (_req: Request, res: Response) 
   try {
     const rates = await listShippingRates();
     return res.status(200).json({
-      rates: rates.map((rate) => ({
+      rates: rates.map((rate: any) => ({
         id: rate.id,
         state: rate.state,
         base_fee: rate.baseFeeKobo,

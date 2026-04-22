@@ -16,7 +16,7 @@ const updateRefundState = async (params: {
   paymentStatus: PaymentStatus;
   processedAt?: Date | null;
 }) => {
-  await prisma.$transaction(async (tx) => {
+  await prisma.$transaction(async (tx: any) => {
     await tx.refund.updateMany({
       where: { orderId: params.orderId },
       data: {
@@ -84,7 +84,7 @@ export const refundViaPaystack = async (order: RefundableOrder) => {
   const amountKobo = order.totals?.grandTotalKobo ?? 0;
   const reference = order.payment.reference;
 
-  const refund = await prisma.$transaction(async (tx) => {
+  const refund = await prisma.$transaction(async (tx: any) => {
     const existing = await tx.refund.findUnique({
       where: { orderId: order.id },
     });

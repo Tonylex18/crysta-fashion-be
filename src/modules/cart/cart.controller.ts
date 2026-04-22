@@ -29,7 +29,7 @@ const buildCartResponse = async (userId: string) => {
 	const flashSale = await getCurrentFlashSale();
 
 	const items = cart.items
-		.map((item) => {
+		.map((item: any) => {
 			const product = item.product;
 			if (!product) return null;
 			const pricing = getProductPricing(product, flashSale);
@@ -102,7 +102,7 @@ export const addCartItem = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Quantity must be a positive integer" });
 		}
 
-		await prisma.$transaction(async (tx) => {
+		await prisma.$transaction(async (tx: any) => {
 			const product = await tx.product.findUnique({ where: { id: product_id } });
 			if (!product) {
 				throw new Error("PRODUCT_NOT_FOUND");
@@ -172,7 +172,7 @@ export const updateCartItem = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Quantity must be a positive integer" });
 		}
 
-		await prisma.$transaction(async (tx) => {
+		await prisma.$transaction(async (tx: any) => {
 			const cart = await tx.cart.findUnique({ where: { userId } });
 			if (!cart) {
 				throw new Error("CART_NOT_FOUND");
