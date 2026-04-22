@@ -4,3 +4,4 @@
 /logs
 /dist
 .env
+/src/generated/prisma

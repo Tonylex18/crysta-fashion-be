@@ -1,14 +1,113 @@
 import { Request, Response } from "express";
-import Product from "../../database/models/Product";
-import mongoose from "mongoose";
+import { prisma } from "../../utils/prisma";
+import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
+
+const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const slugify = (value: string) =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+
+const computeStockStatus = (stock: number) => {
+  if (stock === 0) return "out_of_stock";
+  if (stock <= 5) return "low_stock";
+  return "in_stock";
+};
+
+const mapCategory = (category: any) =>
+  category
+    ? {
+        _id: category.id,
+        id: category.id,
+        name: category.name,
+        slug: category.slug,
+        description: category.description ?? undefined,
+        parent_id: category.parent
+          ? {
+              _id: category.parent.id,
+              id: category.parent.id,
+              name: category.parent.name,
+              slug: category.parent.slug,
+            }
+          : category.parentId ?? null,
+      }
+    : undefined;
+
+const mapProduct = (product: any, flashSale?: any) => {
+  const pricing = getProductPricing(product, flashSale);
+  const stockStatus = computeStockStatus(product.stock);
+
+  return {
+    _id: product.id,
+    id: product.id,
+    name: product.name,
+    slug: product.slug,
+    description: product.description ?? undefined,
+    price: product.price ?? undefined,
+    price_kobo: product.priceKobo ?? undefined,
+    compareAtPrice: product.compareAtPrice ?? undefined,
+    originalPrice: pricing.basePrice,
+    original_price: pricing.basePrice,
+    originalPriceKobo: pricing.basePriceKobo,
+    original_price_kobo: pricing.basePriceKobo,
+    displayPrice: pricing.displayPrice,
+    display_price: pricing.displayPrice,
+    displayPriceKobo: pricing.displayPriceKobo,
+    display_price_kobo: pricing.displayPriceKobo,
+    displayCompareAtPrice: pricing.displayCompareAtPrice ?? undefined,
+    display_compare_at_price: pricing.displayCompareAtPrice ?? undefined,
+    category_id: product.category ? mapCategory(product.category) : product.categoryId ?? undefined,
+    image_url: product.imageUrl ?? undefined,
+    images: product.images ?? [],
+    sizes: product.sizes ?? [],
+    colors: product.colors ?? [],
+    stock: product.stock,
+    sku: product.sku ?? undefined,
+    weight: product.weight ?? undefined,
+    weight_grams: product.weightGrams,
+    is_fragile: product.isFragile,
+    is_oversize: product.isOversize,
+    featured: product.featured,
+    isActive: product.isActive,
+    rating: product.ratingAverage ?? 0,
+    rating_count: product.ratingCount ?? 0,
+    flashSaleActive: pricing.flashSaleActive,
+    flash_sale_active: pricing.flashSaleActive,
+    flashSaleName: pricing.flashSaleName ?? undefined,
+    flash_sale_name: pricing.flashSaleName ?? undefined,
+    flashSaleDiscountPercentage: pricing.flashSaleDiscountPercentage ?? undefined,
+    flash_sale_discount_percentage: pricing.flashSaleDiscountPercentage ?? undefined,
+    tags: product.tags ?? [],
+    metaTitle: product.metaTitle ?? undefined,
+    metaDescription: product.metaDescription ?? undefined,
+    discountPercentage: pricing.discountPercentage,
+    stockStatus,
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
+  };
+};
+
+const parseArray = (value: any): string[] => {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  if (typeof value === "string") {
+    return value
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+};
+
+const parseBoolean = (value: any) => value === true || value === "true";
 
 // Add Product
 export const addProduct = async (req: Request, res: Response) => {
   try {
-    console.log("Request body: ", req.body);
-    console.log("Request files: ", (req as any).files);
-    console.log("Request file: ", (req as any).file);
-
     const {
       name,
       price,
@@ -21,79 +120,94 @@ export const addProduct = async (req: Request, res: Response) => {
       compareAtPrice,
       sku,
       weight,
+      weight_grams,
+      is_fragile,
+      is_oversize,
       tags,
       metaTitle,
-      metaDescription
+      metaDescription,
     } = req.body;
 
-    // Get uploaded files
     const files = (req as any).files;
     const singleFile = (req as any).file;
 
-    // Validation
     if (!name || !price || !category_id) {
       return res.status(400).json({
         success: false,
-        message: "Name, price, and category are required fields"
+        message: "Name, price, and category are required fields",
       });
     }
 
-    // Validate category_id format
-    if (!mongoose.Types.ObjectId.isValid(category_id)) {
+    const category = await prisma.category.findUnique({
+      where: { id: category_id },
+    });
+    if (!category) {
       return res.status(400).json({
         success: false,
-        message: "Invalid category ID format"
+        message: "Invalid category ID",
       });
     }
 
-    // Generate slug
-    const slug = name.toLowerCase()
-      .replace(/[^a-z0-9\s-]/g, '')
-      .replace(/\s+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-|-$/g, '');
+    const slug = slugify(name);
 
-    // Check if product with same name exists
-    const existingProduct = await Product.findOne({
-      $or: [
-        { name: name.trim() },
-        { slug: slug }
-      ]
+    const existingProduct = await prisma.product.findFirst({
+      where: {
+        OR: [{ name: name.trim() }, { slug }],
+      },
     });
 
     if (existingProduct) {
       return res.status(409).json({
         success: false,
-        message: "Product with this name already exists"
+        message: "Product with this name already exists",
       });
     }
 
-    // Parse featured (form-data sends as string)
-    const parsedFeatured = featured === 'true' || featured === true;
-
-    // Parse stock
-    const parsedStock = stock ? parseInt(stock) : 0;
-
-    // Parse compareAtPrice
+    const parsedFeatured = parseBoolean(featured);
+    const parsedStock = stock ? parseInt(stock, 10) : 0;
     const parsedCompareAtPrice = compareAtPrice ? parseFloat(compareAtPrice) : undefined;
-
-    // Parse price
     const parsedPrice = parseFloat(price);
 
-    // Parse weight
+    if (!Number.isFinite(parsedPrice)) {
+      return res.status(400).json({
+        success: false,
+        message: "Price must be a valid number",
+      });
+    }
+    const parsedPriceKobo = Math.round(parsedPrice * 100);
+
     const parsedWeight = weight ? parseFloat(weight) : undefined;
+    const parsedWeightGrams = weight_grams
+      ? parseInt(weight_grams, 10)
+      : Number.isFinite(parsedWeight)
+        ? Math.round((parsedWeight ?? 0) * 1000)
+        : 0;
 
-    // Parse arrays (sizes, colors, tags) - form-data might send as string
-    const parsedSizes = sizes ? (Array.isArray(sizes) ? sizes : sizes.split(',').map((s: string) => s.trim())) : [];
-    const parsedColors = colors ? (Array.isArray(colors) ? colors : colors.split(',').map((c: string) => c.trim())) : [];
-    const parsedTags = tags ? (Array.isArray(tags) ? tags : tags.split(',').map((t: string) => t.trim())) : [];
+    if (!Number.isFinite(parsedWeightGrams)) {
+      return res.status(400).json({
+        success: false,
+        message: "Weight must be a valid number",
+      });
+    }
 
-    // Handle image uploads
-    let finalImageUrl = undefined;
+    if (parsedCompareAtPrice !== undefined && parsedCompareAtPrice > 0 && parsedCompareAtPrice < parsedPrice) {
+      return res.status(400).json({
+        success: false,
+        message: "Compare at price must be greater than or equal to the selling price",
+      });
+    }
+
+    const parsedIsFragile = parseBoolean(is_fragile);
+    const parsedIsOversize = parseBoolean(is_oversize);
+
+    const parsedSizes = parseArray(sizes);
+    const parsedColors = parseArray(colors);
+    const parsedTags = parseArray(tags).map((tag) => tag.toLowerCase());
+
+    let finalImageUrl: string | undefined = undefined;
     let finalImages: string[] = [];
 
-    // Build absolute base URL using protocol and host
-    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const baseUrl = `${req.protocol}://${req.get("host")}`;
 
     if (files) {
       if (files.image_url && files.image_url.length > 0) {
@@ -108,7 +222,6 @@ export const addProduct = async (req: Request, res: Response) => {
         });
       }
 
-      // If no separate images field, use all uploaded files
       if (!files.images && files.image_url && files.image_url.length > 1) {
         finalImages = files.image_url.slice(1).map((file: any) => {
           const filename = file.filename || file.originalname;
@@ -120,62 +233,58 @@ export const addProduct = async (req: Request, res: Response) => {
       finalImageUrl = `${baseUrl}/uploads/${filename}`;
     }
 
-    // Create product
-    const product = new Product({
-      name: name.trim(),
-      price: parsedPrice,
-      slug,
-      category_id,
-      description: description?.trim(),
-      image_url: finalImageUrl,
-      images: finalImages.length > 0 ? finalImages : undefined,
-      sizes: parsedSizes.length > 0 ? parsedSizes : undefined,
-      colors: parsedColors.length > 0 ? parsedColors : undefined,
-      stock: parsedStock,
-      featured: parsedFeatured,
-      compareAtPrice: parsedCompareAtPrice,
-      sku: sku?.trim(),
-      weight: parsedWeight,
-      tags: parsedTags.length > 0 ? parsedTags : undefined,
-      metaTitle: metaTitle?.trim(),
-      metaDescription: metaDescription?.trim()
+    const resolvedMetaTitle = metaTitle?.trim() || name.trim().substring(0, 60);
+    const resolvedMetaDescription = metaDescription?.trim() || (description ? description.trim().substring(0, 160) : undefined);
+
+    const product = await prisma.product.create({
+      data: {
+        name: name.trim(),
+        slug,
+        description: description?.trim(),
+        price: parsedPrice,
+        priceKobo: parsedPriceKobo,
+        compareAtPrice: parsedCompareAtPrice,
+        category: { connect: { id: category_id } },
+        imageUrl: finalImageUrl,
+        images: finalImages,
+        sizes: parsedSizes,
+        colors: parsedColors,
+        stock: parsedStock,
+        featured: parsedFeatured,
+        sku: sku?.trim() || undefined,
+        weight: parsedWeight,
+        weightGrams: parsedWeightGrams,
+        isFragile: parsedIsFragile,
+        isOversize: parsedIsOversize,
+        tags: parsedTags,
+        metaTitle: resolvedMetaTitle,
+        metaDescription: resolvedMetaDescription,
+        isActive: true,
+      },
+      include: {
+        category: true,
+      },
     });
-
-    await product.save();
-
-    // Populate category before sending response
-    await product.populate('category_id', 'name slug');
 
     return res.status(201).json({
       success: true,
       message: "Product created successfully",
-      data: product
+      data: mapProduct(product),
     });
   } catch (error: any) {
     console.error("Add product error:", error);
 
-    // Handle duplicate key error
-    if (error.code === 11000) {
+    if (error.code === "P2002") {
       return res.status(409).json({
         success: false,
-        message: "Product with this slug or SKU already exists"
-      });
-    }
-
-    // Handle validation errors
-    if (error.name === 'ValidationError') {
-      const errors = Object.values(error.errors).map((err: any) => err.message);
-      return res.status(400).json({
-        success: false,
-        message: "Validation failed",
-        errors
+        message: "Product with this slug or SKU already exists",
       });
     }
 
     return res.status(500).json({
       success: false,
       message: "Failed to add product",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -186,78 +295,118 @@ export const getAllProducts = async (req: Request, res: Response) => {
     const {
       page = 1,
       limit = 10,
-      sort = '-createdAt',
+      sort = "-createdAt",
       category,
       featured,
+      excludeFeatured,
       minPrice,
       maxPrice,
+      minRatingCount,
       search,
-      isActive = 'true',
-      inStock
+      topRated,
+      isActive = "true",
+      inStock,
     } = req.query;
 
-    // Build query
-    const query: any = {};
+    const where: any = {};
 
-    if (isActive !== 'all') {
-      query.isActive = isActive === 'true';
+    if (isActive !== "all") {
+      where.isActive = isActive === "true";
     }
 
     if (category) {
-      query.category_id = category;
+      where.categoryId = category;
     }
 
     if (featured !== undefined) {
-      query.featured = featured === 'true';
+      where.featured = featured === "true";
+    }
+
+    if (excludeFeatured === "true") {
+      where.featured = false;
     }
 
     if (minPrice || maxPrice) {
-      query.price = {};
-      if (minPrice) query.price.$gte = Number(minPrice);
-      if (maxPrice) query.price.$lte = Number(maxPrice);
+      where.price = {};
+      if (minPrice) where.price.gte = Number(minPrice);
+      if (maxPrice) where.price.lte = Number(maxPrice);
     }
 
-    if (inStock === 'true') {
-      query.stock = { $gt: 0 };
+    if (minRatingCount !== undefined) {
+      const parsedMinRatingCount = Number(minRatingCount);
+      if (Number.isFinite(parsedMinRatingCount) && parsedMinRatingCount >= 0) {
+        where.ratingCount = { gte: parsedMinRatingCount };
+      }
     }
 
-    if (search) {
-      query.$text = { $search: search as string };
+    if (topRated === "true") {
+      where.ratingCount = {
+        ...(where.ratingCount || {}),
+        gt: 0,
+      };
     }
 
-    const pageNum = Math.max(1, parseInt(page as string));
-    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string)));
+    if (inStock === "true") {
+      where.stock = { gt: 0 };
+    }
+
+    if (search && typeof search === "string" && search.trim()) {
+      const query = search.trim();
+      where.OR = [
+        { name: { contains: query, mode: "insensitive" } },
+        { description: { contains: query, mode: "insensitive" } },
+        { tags: { has: query.toLowerCase() } },
+      ];
+    }
+
+    const pageNum = Math.max(1, parseInt(page as string, 10));
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
     const skip = (pageNum - 1) * limitNum;
 
-    // Execute query
-    const [products, total] = await Promise.all([
-      Product.find(query)
-        .populate('category_id', 'name slug')
-        .sort(sort as string)
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      Product.countDocuments(query)
+    let orderBy: any = { createdAt: "desc" };
+    if (typeof sort === "string" && sort.length > 0) {
+      const direction = sort.startsWith("-") ? "desc" : "asc";
+      const field = sort.replace("-", "");
+      const sortable = ["createdAt", "price", "stock", "name", "updatedAt", "ratingAverage", "ratingCount"];
+      if (sortable.includes(field)) {
+        orderBy = { [field]: direction };
+      }
+    }
+
+    if (topRated === "true" && sort === "-createdAt") {
+      orderBy = [{ ratingAverage: "desc" }, { ratingCount: "desc" }, { createdAt: "desc" }];
+    }
+
+    const [products, total, flashSale] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        include: { category: { include: { parent: true } } },
+        orderBy,
+        skip,
+        take: limitNum,
+      }),
+      prisma.product.count({ where }),
+      getCurrentFlashSale(),
     ]);
 
     return res.status(200).json({
       success: true,
-      data: products,
+      data: products.map((product: any) => mapProduct(product, flashSale)),
       pagination: {
         currentPage: pageNum,
         totalPages: Math.ceil(total / limitNum),
         totalProducts: total,
         limit: limitNum,
         hasNextPage: pageNum < Math.ceil(total / limitNum),
-        hasPrevPage: pageNum > 1
-      }
+        hasPrevPage: pageNum > 1,
+      },
     });
   } catch (error: any) {
     console.error("Get all products error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch products",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -267,33 +416,39 @@ export const getProductById = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    let product;
+    let product = null;
 
-    // Check if id is a valid ObjectId
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      product = await Product.findById(id).populate('category_id', 'name slug description');
+    if (uuidRegex.test(id)) {
+      product = await prisma.product.findUnique({
+        where: { id },
+        include: { category: { include: { parent: true } } },
+      });
     } else {
-      // Try to find by slug
-      product = await Product.findOne({ slug: id }).populate('category_id', 'name slug description');
+      product = await prisma.product.findFirst({
+        where: { slug: id },
+        include: { category: { include: { parent: true } } },
+      });
     }
 
     if (!product) {
       return res.status(404).json({
         success: false,
-        message: "Product not found"
+        message: "Product not found",
       });
     }
 
+    const flashSale = await getCurrentFlashSale();
+
     return res.status(200).json({
       success: true,
-      data: product
+      data: mapProduct(product, flashSale),
     });
   } catch (error: any) {
     console.error("Get product error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch product",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -302,31 +457,31 @@ export const getProductById = async (req: Request, res: Response) => {
 export const updateProduct = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const updateData = { ...req.body };
+    const updateData = { ...req.body } as any;
     const files = req.files as { [fieldname: string]: Express.Multer.File[] };
 
-    console.log('Raw req.body:', req.body);
-    console.log('Files:', files);
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!uuidRegex.test(id)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid product ID format"
+        message: "Invalid product ID format",
       });
     }
 
-    // Validate category_id if provided
-    if (updateData.category_id && !mongoose.Types.ObjectId.isValid(updateData.category_id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid category ID format"
+    if (updateData.category_id) {
+      const category = await prisma.category.findUnique({
+        where: { id: updateData.category_id },
       });
+      if (!category) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid category ID format",
+        });
+      }
     }
 
-    // Parse JSON strings from FormData back to proper types
-    const fieldsToParseAsJSON = ['sizes', 'colors', 'tags'];
-    fieldsToParseAsJSON.forEach(field => {
-      if (updateData[field] && typeof updateData[field] === 'string') {
+    const fieldsToParseAsJSON = ["sizes", "colors", "tags"];
+    fieldsToParseAsJSON.forEach((field) => {
+      if (updateData[field] && typeof updateData[field] === "string") {
         try {
           updateData[field] = JSON.parse(updateData[field]);
         } catch (e) {
@@ -335,112 +490,116 @@ export const updateProduct = async (req: Request, res: Response) => {
       }
     });
 
-    // Convert string booleans to actual booleans
     if (updateData.featured !== undefined) {
-      updateData.featured = updateData.featured === 'true' || updateData.featured === true;
+      updateData.featured = parseBoolean(updateData.featured);
     }
 
-    // Convert numeric strings to numbers
-    const numericFields = ['price', 'stock', 'compareAtPrice', 'weight'];
-    numericFields.forEach(field => {
-      if (updateData[field] !== undefined && updateData[field] !== '') {
+    if (updateData.is_active !== undefined) {
+      updateData.isActive = parseBoolean(updateData.is_active);
+    }
+
+    const numericFields = ["price", "stock", "compareAtPrice", "weight", "weight_grams"];
+    numericFields.forEach((field) => {
+      if (updateData[field] !== undefined && updateData[field] !== "") {
         updateData[field] = parseFloat(updateData[field]);
       }
     });
 
-    // Validate compareAtPrice manually
-    if (updateData.compareAtPrice !== undefined) {
-      // Get current product to check price
-      const currentProduct = await Product.findById(id);
-      if (!currentProduct) {
-        return res.status(404).json({
-          success: false,
-          message: "Product not found"
-        });
-      }
-
-      const priceToCompare = updateData.price !== undefined ? updateData.price : currentProduct.price;
-
-      if (updateData.compareAtPrice > 0 && updateData.compareAtPrice < priceToCompare) {
-        return res.status(400).json({
-          success: false,
-          message: "Compare at price must be greater than or equal to the selling price"
-        });
-      }
-    }
-
-    // Handle file uploads
-    if (files) {
-      if (files.image_url && files.image_url[0]) {
-        const baseUrl = process.env.BASE_URL || 'http://localhost:5001';
-        updateData.image_url = `${baseUrl}/uploads/${files.image_url[0].filename}`;
-      }
-
-      if (files.images && files.images.length > 0) {
-        const baseUrl = process.env.BASE_URL || 'http://localhost:5001';
-        const imageUrls = files.images.map(file => `${baseUrl}/uploads/${file.filename}`);
-
-        const existingProduct = await Product.findById(id);
-        if (existingProduct && existingProduct.images) {
-          updateData.images = [...existingProduct.images, ...imageUrls];
-        } else {
-          updateData.images = imageUrls;
-        }
-      }
-    }
-
-    // Don't allow slug to be manually updated
-    delete updateData.slug;
-
-    // console.log('Processed update data:', JSON.stringify(updateData, null, 2));
-
-    const product = await Product.findByIdAndUpdate(
-      id,
-      { $set: updateData },
-      {
-        new: true,
-        runValidators: true,
-        context: 'query'
-      }
-    ).populate('category_id', 'name slug');
-
-    if (!product) {
+    const currentProduct = await prisma.product.findUnique({
+      where: { id },
+    });
+    if (!currentProduct) {
       return res.status(404).json({
         success: false,
-        message: "Product not found"
+        message: "Product not found",
       });
     }
 
-    // console.log('Product after update:', JSON.stringify(product, null, 2));
+    if (updateData.compareAtPrice !== undefined) {
+      const priceToCompare = updateData.price !== undefined ? updateData.price : currentProduct.price;
+      if (updateData.compareAtPrice > 0 && priceToCompare && updateData.compareAtPrice < priceToCompare) {
+        return res.status(400).json({
+          success: false,
+          message: "Compare at price must be greater than or equal to the selling price",
+        });
+      }
+    }
+
+    if (files) {
+      if (files.image_url && files.image_url[0]) {
+        const baseUrl = process.env.BASE_URL || "http://localhost:5001";
+        updateData.imageUrl = `${baseUrl}/uploads/${files.image_url[0].filename}`;
+      }
+
+      if (files.images && files.images.length > 0) {
+        const baseUrl = process.env.BASE_URL || "http://localhost:5001";
+        const imageUrls = files.images.map((file) => `${baseUrl}/uploads/${file.filename}`);
+        updateData.images = [...(currentProduct.images || []), ...imageUrls];
+      }
+    }
+
+    delete updateData.slug;
+
+    const resolvedSizes = updateData.sizes ? parseArray(updateData.sizes) : undefined;
+    const resolvedColors = updateData.colors ? parseArray(updateData.colors) : undefined;
+    const resolvedTags = updateData.tags ? parseArray(updateData.tags).map((tag: string) => tag.toLowerCase()) : undefined;
+
+    const weightGrams = updateData.weight_grams
+      ? Math.round(updateData.weight_grams)
+      : updateData.weight
+        ? Math.round(updateData.weight * 1000)
+        : undefined;
+
+    const price = updateData.price !== undefined ? Number(updateData.price) : undefined;
+    const priceKobo = price !== undefined ? Math.round(price * 100) : undefined;
+
+    const product = await prisma.product.update({
+      where: { id },
+      data: {
+        name: updateData.name ? updateData.name.trim() : undefined,
+        description: updateData.description ? updateData.description.trim() : undefined,
+        price: price,
+        priceKobo,
+        compareAtPrice: updateData.compareAtPrice,
+        imageUrl: updateData.imageUrl,
+        images: updateData.images,
+        sizes: resolvedSizes,
+        colors: resolvedColors,
+        stock: updateData.stock !== undefined ? Math.max(0, Math.round(updateData.stock)) : undefined,
+        sku: updateData.sku ? updateData.sku.trim() : undefined,
+        weight: updateData.weight,
+        weightGrams: weightGrams,
+        isFragile: updateData.is_fragile !== undefined ? parseBoolean(updateData.is_fragile) : undefined,
+        isOversize: updateData.is_oversize !== undefined ? parseBoolean(updateData.is_oversize) : undefined,
+        featured: updateData.featured,
+        isActive: updateData.isActive,
+        tags: resolvedTags,
+        metaTitle: updateData.metaTitle ? updateData.metaTitle.trim() : undefined,
+        metaDescription: updateData.metaDescription ? updateData.metaDescription.trim() : undefined,
+        category: updateData.category_id ? { connect: { id: updateData.category_id } } : undefined,
+      },
+      include: { category: true },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Product updated successfully",
-      data: product
+      data: mapProduct(product),
     });
   } catch (error: any) {
     console.error("Update product error:", error);
 
-    if (error.code === 11000) {
+    if (error.code === "P2002") {
       return res.status(409).json({
         success: false,
-        message: "Product with this SKU already exists"
-      });
-    }
-
-    if (error.name === 'ValidationError') {
-      const errors = Object.values(error.errors).map((err: any) => err.message);
-      return res.status(400).json({
-        success: false,
-        message: "Validation failed",
-        errors
+        message: "Product with this SKU already exists",
       });
     }
 
     return res.status(500).json({
       success: false,
       message: "Failed to update product",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -450,33 +609,41 @@ export const deleteProduct = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!uuidRegex.test(id)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid product ID format"
+        message: "Invalid product ID format",
       });
     }
 
-    const product = await Product.findByIdAndDelete(id);
+    const product = await prisma.product.findUnique({
+      where: { id },
+      include: { category: true },
+    });
 
     if (!product) {
       return res.status(404).json({
         success: false,
-        message: "Product not found"
+        message: "Product not found",
       });
     }
+
+    const deletedProduct = await prisma.product.delete({
+      where: { id },
+      include: { category: true },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Product deleted successfully",
-      data: product
+      data: mapProduct(deletedProduct),
     });
   } catch (error: any) {
     console.error("Delete product error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to delete product",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -486,37 +653,30 @@ export const deactivateProduct = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!uuidRegex.test(id)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid product ID format"
+        message: "Invalid product ID format",
       });
     }
 
-    const product = await Product.findByIdAndUpdate(
-      id,
-      { isActive: false },
-      { new: true }
-    ).populate('category_id', 'name slug');
-
-    if (!product) {
-      return res.status(404).json({
-        success: false,
-        message: "Product not found"
-      });
-    }
+    const product = await prisma.product.update({
+      where: { id },
+      data: { isActive: false },
+      include: { category: true },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Product deactivated successfully",
-      data: product
+      data: mapProduct(product),
     });
   } catch (error: any) {
     console.error("Deactivate product error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to deactivate product",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -526,37 +686,30 @@ export const activateProduct = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!uuidRegex.test(id)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid product ID format"
+        message: "Invalid product ID format",
       });
     }
 
-    const product = await Product.findByIdAndUpdate(
-      id,
-      { isActive: true },
-      { new: true }
-    ).populate('category_id', 'name slug');
-
-    if (!product) {
-      return res.status(404).json({
-        success: false,
-        message: "Product not found"
-      });
-    }
+    const product = await prisma.product.update({
+      where: { id },
+      data: { isActive: true },
+      include: { category: true },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Product activated successfully",
-      data: product
+      data: mapProduct(product),
     });
   } catch (error: any) {
     console.error("Activate product error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to activate product",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -565,63 +718,66 @@ export const activateProduct = async (req: Request, res: Response) => {
 export const updateStock = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { quantity, operation = 'set' } = req.body;
+    const { quantity, operation = "set" } = req.body;
 
-    if (!mongoose.Types.ObjectId.isValid(id)) {
+    if (!uuidRegex.test(id)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid product ID format"
+        message: "Invalid product ID format",
       });
     }
 
     if (quantity === undefined || !Number.isInteger(quantity)) {
       return res.status(400).json({
         success: false,
-        message: "Quantity must be a valid integer"
+        message: "Quantity must be a valid integer",
       });
     }
 
-    const product = await Product.findById(id);
+    const product = await prisma.product.findUnique({ where: { id } });
 
     if (!product) {
       return res.status(404).json({
         success: false,
-        message: "Product not found"
+        message: "Product not found",
       });
     }
 
-    // Update stock based on operation
+    let newStock = product.stock;
     switch (operation) {
-      case 'add':
-        product.stock += quantity;
+      case "add":
+        newStock += quantity;
         break;
-      case 'subtract':
-        product.stock = Math.max(0, product.stock - quantity);
+      case "subtract":
+        newStock = Math.max(0, newStock - quantity);
         break;
-      case 'set':
+      case "set":
       default:
-        product.stock = Math.max(0, quantity);
+        newStock = Math.max(0, quantity);
         break;
     }
 
-    await product.save();
+    const updated = await prisma.product.update({
+      where: { id },
+      data: { stock: newStock },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Stock updated successfully",
       data: {
-        _id: product._id,
-        name: product.name,
-        stock: product.stock,
-        stockStatus: product.stockStatus
-      }
+        _id: updated.id,
+        name: updated.name,
+        stock: updated.stock,
+        stockStatus: computeStockStatus(updated.stock),
+      },
     });
   } catch (error: any) {
     console.error("Update stock error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to update stock",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -630,28 +786,59 @@ export const updateStock = async (req: Request, res: Response) => {
 export const getFeaturedProducts = async (req: Request, res: Response) => {
   try {
     const { limit = 10 } = req.query;
-    const limitNum = Math.min(50, Math.max(1, parseInt(limit as string)));
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit as string, 10)));
 
-    const products = await Product.find({
-      featured: true,
-      isActive: true
-    })
-      .populate('category_id', 'name slug')
-      .limit(limitNum)
-      .sort('-createdAt')
-      .lean();
+    const [products, flashSale] = await Promise.all([
+      prisma.product.findMany({
+        where: { featured: true, isActive: true },
+        include: { category: { include: { parent: true } } },
+        take: limitNum,
+        orderBy: { createdAt: "desc" },
+      }),
+      getCurrentFlashSale(),
+    ]);
 
     return res.status(200).json({
       success: true,
       count: products.length,
-      data: products
+      data: products.map((product: any) => mapProduct(product, flashSale)),
     });
   } catch (error: any) {
     console.error("Get featured products error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch featured products",
-      error: error.message
+      error: error.message,
+    });
+  }
+};
+
+export const getTopRatedProducts = async (req: Request, res: Response) => {
+  try {
+    const { limit = 10 } = req.query;
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit as string, 10)));
+
+    const [products, flashSale] = await Promise.all([
+      prisma.product.findMany({
+        where: { isActive: true, ratingCount: { gt: 0 } },
+        include: { category: { include: { parent: true } } },
+        take: limitNum,
+        orderBy: [{ ratingAverage: "desc" }, { ratingCount: "desc" }, { createdAt: "desc" }],
+      }),
+      getCurrentFlashSale(),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      count: products.length,
+      data: products.map((product: any) => mapProduct(product, flashSale)),
+    });
+  } catch (error: any) {
+    console.error("Get top rated products error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch top rated products",
+      error: error.message,
     });
   }
 };
@@ -660,50 +847,57 @@ export const getFeaturedProducts = async (req: Request, res: Response) => {
 export const getProductsByCategory = async (req: Request, res: Response) => {
   try {
     const { categoryId } = req.params;
-    const { page = 1, limit = 10, sort = '-createdAt' } = req.query;
+    const { page = 1, limit = 10, sort = "-createdAt" } = req.query;
 
-    if (!mongoose.Types.ObjectId.isValid(categoryId)) {
+    if (!uuidRegex.test(categoryId)) {
       return res.status(400).json({
         success: false,
-        message: "Invalid category ID format"
+        message: "Invalid category ID format",
       });
     }
 
-    const pageNum = Math.max(1, parseInt(page as string));
-    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string)));
+    const pageNum = Math.max(1, parseInt(page as string, 10));
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
     const skip = (pageNum - 1) * limitNum;
 
-    const query = {
-      category_id: categoryId,
-      isActive: true
-    };
+    let orderBy: any = { createdAt: "desc" };
+    if (typeof sort === "string" && sort.length > 0) {
+      const direction = sort.startsWith("-") ? "desc" : "asc";
+      const field = sort.replace("-", "");
+      const sortable = ["createdAt", "price", "stock", "name", "updatedAt"];
+      if (sortable.includes(field)) {
+        orderBy = { [field]: direction };
+      }
+    }
 
-    const [products, total] = await Promise.all([
-      Product.find(query)
-        .populate('category_id', 'name slug')
-        .sort(sort as string)
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      Product.countDocuments(query)
+    const [products, total, flashSale] = await Promise.all([
+      prisma.product.findMany({
+        where: { categoryId, isActive: true },
+        include: { category: { include: { parent: true } } },
+        orderBy,
+        skip,
+        take: limitNum,
+      }),
+      prisma.product.count({ where: { categoryId, isActive: true } }),
+      getCurrentFlashSale(),
     ]);
 
     return res.status(200).json({
       success: true,
-      data: products,
+      data: products.map((product: any) => mapProduct(product, flashSale)),
       pagination: {
         currentPage: pageNum,
         totalPages: Math.ceil(total / limitNum),
         totalProducts: total,
-        limit: limitNum
-      }
+        limit: limitNum,
+      },
     });
   } catch (error: any) {
     console.error("Get products by category error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch products by category",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -713,49 +907,55 @@ export const searchProducts = async (req: Request, res: Response) => {
   try {
     const { q, page = 1, limit = 10 } = req.query;
 
-    if (!q || typeof q !== 'string' || q.trim().length === 0) {
+    if (!q || typeof q !== "string" || q.trim().length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Search query is required"
+        message: "Search query is required",
       });
     }
 
-    const pageNum = Math.max(1, parseInt(page as string));
-    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string)));
+    const query = q.trim();
+    const pageNum = Math.max(1, parseInt(page as string, 10));
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
     const skip = (pageNum - 1) * limitNum;
 
-    const query = {
-      $text: { $search: q.trim() },
-      isActive: true
-    };
+    const where = {
+      isActive: true,
+      OR: [
+        { name: { contains: query, mode: "insensitive" } },
+        { description: { contains: query, mode: "insensitive" } },
+        { tags: { has: query.toLowerCase() } },
+      ],
+    } as any;
 
-    const [products, total] = await Promise.all([
-      Product.find(query, { score: { $meta: "textScore" } })
-        .populate('category_id', 'name slug')
-        .sort({ score: { $meta: "textScore" } })
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      Product.countDocuments(query)
+    const [products, total, flashSale] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        include: { category: true },
+        skip,
+        take: limitNum,
+      }),
+      prisma.product.count({ where }),
+      getCurrentFlashSale(),
     ]);
 
     return res.status(200).json({
       success: true,
       query: q,
-      data: products,
+      data: products.map((product: any) => mapProduct(product, flashSale)),
       pagination: {
         currentPage: pageNum,
         totalPages: Math.ceil(total / limitNum),
         totalResults: total,
-        limit: limitNum
-      }
+        limit: limitNum,
+      },
     });
   } catch (error: any) {
     console.error("Search products error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to search products",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -765,44 +965,46 @@ export const getLowStockProducts = async (req: Request, res: Response) => {
   try {
     const { threshold = 5, page = 1, limit = 20 } = req.query;
 
-    const pageNum = Math.max(1, parseInt(page as string));
-    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string)));
+    const pageNum = Math.max(1, parseInt(page as string, 10));
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
     const skip = (pageNum - 1) * limitNum;
 
-    const thresholdNum = Math.max(1, parseInt(threshold as string));
+    const thresholdNum = Math.max(1, parseInt(threshold as string, 10));
 
-    const query = {
-      stock: { $lte: thresholdNum, $gt: 0 },
-      isActive: true
-    };
+    const where = {
+      stock: { lte: thresholdNum, gt: 0 },
+      isActive: true,
+    } as any;
 
-    const [products, total] = await Promise.all([
-      Product.find(query)
-        .populate('category_id', 'name slug')
-        .sort('stock')
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      Product.countDocuments(query)
+    const [products, total, flashSale] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        include: { category: true },
+        orderBy: { stock: "asc" },
+        skip,
+        take: limitNum,
+      }),
+      prisma.product.count({ where }),
+      getCurrentFlashSale(),
     ]);
 
     return res.status(200).json({
       success: true,
       threshold: thresholdNum,
-      data: products,
+      data: products.map((product: any) => mapProduct(product, flashSale)),
       pagination: {
         currentPage: pageNum,
         totalPages: Math.ceil(total / limitNum),
         totalProducts: total,
-        limit: limitNum
-      }
+        limit: limitNum,
+      },
     });
   } catch (error: any) {
     console.error("Get low stock products error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch low stock products",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -812,41 +1014,43 @@ export const getOutOfStockProducts = async (req: Request, res: Response) => {
   try {
     const { page = 1, limit = 20 } = req.query;
 
-    const pageNum = Math.max(1, parseInt(page as string));
-    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string)));
+    const pageNum = Math.max(1, parseInt(page as string, 10));
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10)));
     const skip = (pageNum - 1) * limitNum;
 
-    const query = {
+    const where = {
       stock: 0,
-      isActive: true
-    };
+      isActive: true,
+    } as any;
 
-    const [products, total] = await Promise.all([
-      Product.find(query)
-        .populate('category_id', 'name slug')
-        .sort('-updatedAt')
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      Product.countDocuments(query)
+    const [products, total, flashSale] = await Promise.all([
+      prisma.product.findMany({
+        where,
+        include: { category: true },
+        orderBy: { updatedAt: "desc" },
+        skip,
+        take: limitNum,
+      }),
+      prisma.product.count({ where }),
+      getCurrentFlashSale(),
     ]);
 
     return res.status(200).json({
       success: true,
-      data: products,
+      data: products.map((product: any) => mapProduct(product, flashSale)),
       pagination: {
         currentPage: pageNum,
         totalPages: Math.ceil(total / limitNum),
         totalProducts: total,
-        limit: limitNum
-      }
+        limit: limitNum,
+      },
     });
   } catch (error: any) {
     console.error("Get out of stock products error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch out of stock products",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -859,60 +1063,47 @@ export const bulkUpdateProducts = async (req: Request, res: Response) => {
     if (!Array.isArray(productIds) || productIds.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Product IDs array is required"
+        message: "Product IDs array is required",
       });
     }
 
     if (!updateData || Object.keys(updateData).length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Update data is required"
+        message: "Update data is required",
       });
     }
 
-    // Validate all IDs
-    const invalidIds = productIds.filter(id => !mongoose.Types.ObjectId.isValid(id));
+    const invalidIds = productIds.filter((item) => !uuidRegex.test(item));
     if (invalidIds.length > 0) {
       return res.status(400).json({
         success: false,
         message: "Some product IDs are invalid",
-        invalidIds
+        invalidIds,
       });
     }
 
-    // Don't allow slug updates in bulk
     delete updateData.slug;
 
-    const result = await Product.updateMany(
-      { _id: { $in: productIds } },
-      { $set: updateData },
-      { runValidators: true }
-    );
+    const result = await prisma.product.updateMany({
+      where: { id: { in: productIds } },
+      data: updateData,
+    });
 
     return res.status(200).json({
       success: true,
       message: "Products updated successfully",
       data: {
-        matched: result.matchedCount,
-        modified: result.modifiedCount
-      }
+        matched: result.count,
+        modified: result.count,
+      },
     });
   } catch (error: any) {
     console.error("Bulk update error:", error);
-
-    if (error.name === 'ValidationError') {
-      const errors = Object.values(error.errors).map((err: any) => err.message);
-      return res.status(400).json({
-        success: false,
-        message: "Validation failed",
-        errors
-      });
-    }
-
     return res.status(500).json({
       success: false,
       message: "Failed to bulk update products",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -925,41 +1116,42 @@ export const bulkDeleteProducts = async (req: Request, res: Response) => {
     if (!Array.isArray(productIds) || productIds.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Product IDs array is required"
+        message: "Product IDs array is required",
       });
     }
 
-    // Validate all IDs
-    const invalidIds = productIds.filter(id => !mongoose.Types.ObjectId.isValid(id));
+    const invalidIds = productIds.filter((item) => !uuidRegex.test(item));
     if (invalidIds.length > 0) {
       return res.status(400).json({
         success: false,
         message: "Some product IDs are invalid",
-        invalidIds
+        invalidIds,
       });
     }
 
-    const result = await Product.deleteMany({ _id: { $in: productIds } });
+    const result = await prisma.product.deleteMany({
+      where: { id: { in: productIds } },
+    });
 
     return res.status(200).json({
       success: true,
       message: "Products deleted successfully",
       data: {
-        deletedCount: result.deletedCount
-      }
+        deletedCount: result.count,
+      },
     });
   } catch (error: any) {
     console.error("Bulk delete error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to bulk delete products",
-      error: error.message
+      error: error.message,
     });
   }
 };
 
 // Get Product Statistics
-export const getProductStats = async (req: Request, res: Response) => {
+export const getProductStats = async (_req: Request, res: Response) => {
   try {
     const [
       totalProducts,
@@ -967,20 +1159,22 @@ export const getProductStats = async (req: Request, res: Response) => {
       inactiveProducts,
       featuredProducts,
       outOfStock,
-      lowStock
+      lowStock,
+      products
     ] = await Promise.all([
-      Product.countDocuments(),
-      Product.countDocuments({ isActive: true }),
-      Product.countDocuments({ isActive: false }),
-      Product.countDocuments({ featured: true, isActive: true }),
-      Product.countDocuments({ stock: 0, isActive: true }),
-      Product.countDocuments({ stock: { $lte: 5, $gt: 0 }, isActive: true })
+      prisma.product.count(),
+      prisma.product.count({ where: { isActive: true } }),
+      prisma.product.count({ where: { isActive: false } }),
+      prisma.product.count({ where: { featured: true, isActive: true } }),
+      prisma.product.count({ where: { stock: 0, isActive: true } }),
+      prisma.product.count({ where: { stock: { lte: 5, gt: 0 }, isActive: true } }),
+      prisma.product.findMany({ where: { isActive: true }, select: { price: true, stock: true } }),
     ]);
 
-    const totalValue = await Product.aggregate([
-      { $match: { isActive: true } },
-      { $group: { _id: null, total: { $sum: { $multiply: ['$price', '$stock'] } } } }
-    ]);
+    const totalInventoryValue = products.reduce((sum: number, item: { price: number | null; stock: number }) => {
+      const price = item.price ?? 0;
+      return sum + price * item.stock;
+    }, 0);
 
     return res.status(200).json({
       success: true,
@@ -991,15 +1185,15 @@ export const getProductStats = async (req: Request, res: Response) => {
         featuredProducts,
         outOfStock,
         lowStock,
-        totalInventoryValue: totalValue[0]?.total || 0
-      }
+        totalInventoryValue,
+      },
     });
   } catch (error: any) {
     console.error("Get product stats error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch product statistics",
-      error: error.message
+      error: error.message,
     });
   }
 };
@@ -1014,11 +1208,12 @@ export const productRoutes = {
   activateProduct,
   updateStock,
   getFeaturedProducts,
+  getTopRatedProducts,
   getProductsByCategory,
   searchProducts,
   getLowStockProducts,
   getOutOfStockProducts,
   bulkUpdateProducts,
   bulkDeleteProducts,
-  getProductStats
-}
+  getProductStats,
+};

@@ -11,6 +11,7 @@ const ProductRoutes = express.Router();
 
 ProductRoutes.get('/get-stats', authenticate, productRoutes.getProductStats);
 ProductRoutes.get('/get-featured', productRoutes.getFeaturedProducts);
+ProductRoutes.get('/get-top-rated', productRoutes.getTopRatedProducts);
 ProductRoutes.get('/low-stock', productRoutes.getLowStockProducts);
 ProductRoutes.get('/out-of-stock', productRoutes.getOutOfStockProducts);
 ProductRoutes.get('/search-products', productRoutes.searchProducts);

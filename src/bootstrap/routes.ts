@@ -5,10 +5,16 @@ import userRoutes from "../modules/customers/customer.routes";
 import orderRoutes from "../modules/customers/order.routes";
 import ProductRoutes from "../modules/products/product.routes";
 import categoryRoutes from "../modules/categories/category.routes";
+import subcategoryRoutes from "../modules/subcategories/subcategory.routes";
 import CartRoutes from "../modules/cart/cart.routes";
-import paymentRoutes from "../modules/payment/payment.routes";
+import checkoutRoutes from "../modules/checkout/checkout.routes";
+import paymentsRoutes from "../modules/payments/payments.routes";
 import adminRoutes from "../modules/admin/admin.routes";
-import deliveryRoutes from "../modules/delivery/delivery.routes";
+import wishlistRoutes from "../modules/wishlist/wishlist.routes";
+import shippingRoutes from "../modules/shipping/shipping.routes";
+import locationsRoutes from "../modules/locations/locations.routes";
+import reviewRoutes from "../modules/reviews/review.routes";
+import flashSaleRoutes from "../modules/flash-sales/flash-sale.routes";
 
 const handleRoutes = (app: Application) => {
 	// health check
@@ -25,12 +31,17 @@ const handleRoutes = (app: Application) => {
     // user routes
     app.use("/api/user", userRoutes)
     app.use("/api/cart", CartRoutes)
+    app.use("/api/checkout", checkoutRoutes)
     app.use("/api/orders", orderRoutes)
 	app.use("/api/products", ProductRoutes)
-    app.use("/api/categories", categoryRoutes)
-	app.use("/api/payment", paymentRoutes)
-	app.use("/api/delivery", deliveryRoutes)
-
+	app.use("/api/categories", categoryRoutes)
+	app.use("/api/subcategories", subcategoryRoutes)
+	app.use("/api/shipping", shippingRoutes)
+	app.use("/api/locations", locationsRoutes)
+	app.use("/api/payments", paymentsRoutes)
+	app.use("/api/wishlist", wishlistRoutes)
+	app.use("/api/reviews", reviewRoutes)
+	app.use("/api/flash-sales", flashSaleRoutes)
 	// admin routes
 	app.use("/api/admin", adminRoutes)
 

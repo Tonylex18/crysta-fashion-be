@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { Request, Response, NextFunction } from 'express';
-import User from '../database/models/User';
 import { Role } from '../shared/enums/user-role.enum';
+import { prisma } from '../utils/prisma';
 
 
 export const authenticateToken = async (req: Request, res: Response, next: NextFunction) => {
@@ -18,7 +18,10 @@ export const authenticateToken = async (req: Request, res: Response, next: NextF
     }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as any;
-    const user = await User.findById(decoded.id).select('-password');
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.id },
+      select: { id: true, email: true, role: true }
+    });
     
     if (!user) {
       return res.status(401).json({ 
@@ -29,7 +32,7 @@ export const authenticateToken = async (req: Request, res: Response, next: NextF
     }
 
     req.user = {
-      id: (user._id as any).toString(),
+      id: user.id,
       email: user.email,
       role: ((decoded as any).role as Role) || Role.USER,
     } as any;

@@ -1,0 +1,529 @@
+import { Request, Response } from "express";
+import { prisma } from "../../utils/prisma";
+import { paystackService } from "../payments/paystack.service";
+import { ShippingConfigError, getDefaultShippingFee, getShippingFeeByState } from "../shipping/shipping.service";
+import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
+
+const CHECKOUT_EXPIRY_MINUTES = 30;
+const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+type PricingSnapshot = {
+	items_subtotal_kobo: number;
+	discounts_total_kobo: number;
+	shipping_fee_kobo: number;
+	tax_kobo: number;
+	grand_total_kobo: number;
+};
+
+type CheckoutItemSnapshot = {
+	product_id: string;
+	name: string;
+	price_kobo: number;
+	weight_grams: number;
+	is_fragile: boolean;
+	is_oversize: boolean;
+	quantity: number;
+};
+
+const toApiStatus = (status: string) => status.toLowerCase();
+
+const mapPricingSnapshot = (pricing: any): PricingSnapshot => ({
+	items_subtotal_kobo: pricing.itemsSubtotalKobo,
+	discounts_total_kobo: pricing.discountsTotalKobo,
+	shipping_fee_kobo: pricing.shippingFeeKobo,
+	tax_kobo: pricing.taxKobo,
+	grand_total_kobo: pricing.grandTotalKobo,
+});
+
+const buildCartSnapshot = async (userId: string) => {
+	const cart = await prisma.cart.findUnique({
+		where: { userId },
+		include: {
+			items: {
+				include: {
+					product: true,
+				},
+			},
+		},
+	});
+
+	if (!cart || cart.items.length === 0) {
+		throw new Error("Cart is empty");
+	}
+
+	const snapshot: CheckoutItemSnapshot[] = [];
+	let discountsTotalKobo = 0;
+	const flashSale = await getCurrentFlashSale();
+
+	for (const item of cart.items) {
+		const product = item.product;
+		if (!product) {
+			throw new Error("Product no longer exist!");
+		}
+		if (product.stock < item.quantity) {
+			throw new Error(`Insufficient stock for ${product.name}`);
+		}
+
+		const pricing = getProductPricing(product, flashSale);
+		const priceKobo = pricing.displayPriceKobo;
+
+		if (!Number.isFinite(priceKobo)) {
+			throw new Error(`Invalid price for ${product.name}`);
+		}
+
+		discountsTotalKobo += Math.max(0, pricing.basePriceKobo - priceKobo) * item.quantity;
+
+		snapshot.push({
+			product_id: product.id,
+			name: product.name,
+			price_kobo: priceKobo,
+			weight_grams: product.weightGrams || 0,
+			is_fragile: Boolean(product.isFragile),
+			is_oversize: Boolean(product.isOversize),
+			quantity: item.quantity,
+		});
+	}
+
+	const subtotal = snapshot.reduce(
+		(total, item) => total + item.price_kobo * item.quantity,
+		0
+	);
+
+	const shippingFee = await getDefaultShippingFee();
+
+	return {
+		cart,
+		snapshot,
+		pricing: {
+			items_subtotal_kobo: subtotal,
+			discounts_total_kobo: discountsTotalKobo,
+			shipping_fee_kobo: shippingFee,
+			tax_kobo: 0,
+			grand_total_kobo: subtotal + shippingFee,
+		},
+	};
+};
+
+const isCheckoutExpired = (checkout: { expiresAt: Date }) => {
+	return new Date(checkout.expiresAt).getTime() < Date.now();
+};
+
+const persistUserAddress = async (
+	userId: string,
+	address: { state: string; city: string; street: string; landmark?: string; phone: string }
+) => {
+	try {
+		const normalizedLandmark = address.landmark || null;
+		const existing = await prisma.address.findFirst({
+			where: {
+				userId,
+				state: address.state,
+				city: address.city,
+				street: address.street,
+				phone: address.phone,
+				landmark: normalizedLandmark,
+			},
+		});
+
+		await prisma.$transaction(async (tx) => {
+			await tx.address.updateMany({
+				where: { userId },
+				data: { isDefault: false },
+			});
+
+			if (existing) {
+				await tx.address.update({
+					where: { id: existing.id },
+					data: {
+						state: address.state,
+						city: address.city,
+						street: address.street,
+						landmark: normalizedLandmark,
+						phone: address.phone,
+						isDefault: true,
+					},
+				});
+			} else {
+				await tx.address.create({
+					data: {
+						userId,
+						state: address.state,
+						city: address.city,
+						street: address.street,
+						landmark: normalizedLandmark,
+						phone: address.phone,
+						isDefault: true,
+					},
+				});
+			}
+		});
+	} catch {
+		// Address persistence should not block checkout
+	}
+};
+
+export const startCheckout = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+
+		const { cart, snapshot, pricing } = await buildCartSnapshot(userId);
+		const expiresAt = new Date(Date.now() + CHECKOUT_EXPIRY_MINUTES * 60 * 1000);
+
+		const checkout = await prisma.checkout.create({
+			data: {
+				userId,
+				status: "AWAITING_ADDRESS",
+				snapshotVersion: 1,
+				cartUpdatedAt: cart.updatedAt,
+				expiresAt,
+				items: {
+					create: snapshot.map((item) => ({
+						productId: item.product_id,
+						name: item.name,
+						priceKobo: item.price_kobo,
+						weightGrams: item.weight_grams,
+						isFragile: item.is_fragile,
+						isOversize: item.is_oversize,
+						quantity: item.quantity,
+					})),
+				},
+				pricing: {
+					create: {
+						itemsSubtotalKobo: pricing.items_subtotal_kobo,
+						discountsTotalKobo: pricing.discounts_total_kobo,
+						shippingFeeKobo: pricing.shipping_fee_kobo,
+						taxKobo: pricing.tax_kobo,
+						grandTotalKobo: pricing.grand_total_kobo,
+					},
+				},
+			},
+			include: { pricing: true },
+		});
+
+		return res.status(201).json({
+			checkout_id: checkout.id,
+			checkout_status: toApiStatus(checkout.status),
+			pricing_snapshot: pricing,
+			snapshot_version: checkout.snapshotVersion,
+		});
+	} catch (error: any) {
+		if (error instanceof ShippingConfigError) {
+			return res.status(400).json({ error: "Shipping not configured" });
+		}
+		return res.status(400).json({ message: error.message || "Failed to start checkout" });
+	}
+};
+
+export const setCheckoutAddress = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+
+		const { id } = req.params;
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid checkout id" });
+		}
+
+		const { state, city, street, landmark, phone } = req.body;
+
+		if (!state || !city || !street || !phone) {
+			return res.status(400).json({ message: "State, city, street and phone are required" });
+		}
+
+		const phoneRegex = /^\+?\d{7,15}$/;
+		if (!phoneRegex.test(String(phone))) {
+			return res.status(400).json({ message: "Invalid phone number" });
+		}
+
+		const checkout = await prisma.checkout.findFirst({
+			where: { id, userId },
+			include: { pricing: true, shippingAddress: true },
+		});
+		if (!checkout) {
+			return res.status(404).json({ message: "Checkout not found" });
+		}
+
+		if (isCheckoutExpired(checkout)) {
+			await prisma.checkout.update({
+				where: { id: checkout.id },
+				data: { status: "EXPIRED" },
+			});
+			return res.status(400).json({ message: "Checkout expired" });
+		}
+
+		const { cart, snapshot, pricing } = await buildCartSnapshot(userId);
+
+		const shippingFee = await getShippingFeeByState(state);
+		const pricingSnapshot: PricingSnapshot = {
+			...pricing,
+			shipping_fee_kobo: shippingFee,
+			grand_total_kobo:
+				pricing.items_subtotal_kobo - pricing.discounts_total_kobo + shippingFee + pricing.tax_kobo,
+		};
+
+		const updatedCheckout = await prisma.checkout.update({
+			where: { id: checkout.id },
+			data: {
+				cartUpdatedAt: cart.updatedAt,
+				snapshotVersion: checkout.snapshotVersion + 1,
+				status: "AWAITING_PAYMENT",
+				paystackReference: null,
+				paystackAuthorizationUrl: null,
+				paystackAccessCode: null,
+				paystackInitSnapshotVersion: null,
+				items: {
+					deleteMany: {},
+					create: snapshot.map((item) => ({
+						productId: item.product_id,
+						name: item.name,
+						priceKobo: item.price_kobo,
+						weightGrams: item.weight_grams,
+						isFragile: item.is_fragile,
+						isOversize: item.is_oversize,
+						quantity: item.quantity,
+					})),
+				},
+				pricing: {
+					upsert: {
+						create: {
+							itemsSubtotalKobo: pricingSnapshot.items_subtotal_kobo,
+							discountsTotalKobo: pricingSnapshot.discounts_total_kobo,
+							shippingFeeKobo: pricingSnapshot.shipping_fee_kobo,
+							taxKobo: pricingSnapshot.tax_kobo,
+							grandTotalKobo: pricingSnapshot.grand_total_kobo,
+						},
+						update: {
+							itemsSubtotalKobo: pricingSnapshot.items_subtotal_kobo,
+							discountsTotalKobo: pricingSnapshot.discounts_total_kobo,
+							shippingFeeKobo: pricingSnapshot.shipping_fee_kobo,
+							taxKobo: pricingSnapshot.tax_kobo,
+							grandTotalKobo: pricingSnapshot.grand_total_kobo,
+						},
+					},
+				},
+				shippingAddress: {
+					upsert: {
+						create: { state, city, street, landmark, phone },
+						update: { state, city, street, landmark, phone },
+					},
+				},
+			},
+			include: { pricing: true },
+		});
+
+		await persistUserAddress(userId, { state, city, street, landmark, phone });
+
+		return res.status(200).json({
+			available_shipping_options: [
+				{
+					option_id: "standard",
+					service_type: "standard",
+					price_kobo: shippingFee,
+					eta_min_days: 1,
+					eta_max_days: 3,
+					zone_name: "standard",
+				},
+			],
+			checkout: {
+				id: updatedCheckout.id,
+				status: toApiStatus(updatedCheckout.status),
+				pricing_snapshot: pricingSnapshot,
+				snapshot_version: updatedCheckout.snapshotVersion,
+			},
+		});
+	} catch (error: any) {
+		if (error instanceof ShippingConfigError) {
+			return res.status(400).json({ error: "Shipping not configured" });
+		}
+		return res.status(400).json({ message: error.message || "Failed to set address" });
+	}
+};
+
+export const selectShippingOption = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+
+		const { id } = req.params;
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid checkout id" });
+		}
+
+		const checkout = await prisma.checkout.findFirst({
+			where: { id, userId },
+			include: { pricing: true, shippingAddress: true },
+		});
+		if (!checkout) {
+			return res.status(404).json({ message: "Checkout not found" });
+		}
+
+		if (isCheckoutExpired(checkout)) {
+			await prisma.checkout.update({
+				where: { id: checkout.id },
+				data: { status: "EXPIRED" },
+			});
+			return res.status(400).json({ message: "Checkout expired" });
+		}
+
+		if (!checkout.shippingAddress) {
+			return res.status(400).json({ message: "Shipping address is required" });
+		}
+
+		const cart = await prisma.cart.findUnique({ where: { userId } });
+		if (!cart) {
+			return res.status(400).json({ message: "Cart not found" });
+		}
+		if (checkout.cartUpdatedAt && cart.updatedAt.getTime() !== checkout.cartUpdatedAt.getTime()) {
+			return res.status(409).json({ message: "Cart changed. Please reprice checkout." });
+		}
+
+		if (!checkout.pricing) {
+			return res.status(400).json({ message: "Pricing snapshot missing" });
+		}
+
+		const shippingFee = await getShippingFeeByState(checkout.shippingAddress.state);
+		const pricingSnapshot = {
+			...mapPricingSnapshot(checkout.pricing),
+			shipping_fee_kobo: shippingFee,
+		};
+
+		const grandTotal =
+			pricingSnapshot.items_subtotal_kobo -
+			pricingSnapshot.discounts_total_kobo +
+			pricingSnapshot.shipping_fee_kobo +
+			pricingSnapshot.tax_kobo;
+
+		pricingSnapshot.grand_total_kobo = grandTotal;
+
+		const updatedCheckout = await prisma.checkout.update({
+			where: { id: checkout.id },
+			data: {
+				paystackReference: null,
+				paystackAuthorizationUrl: null,
+				paystackAccessCode: null,
+				paystackInitSnapshotVersion: null,
+				snapshotVersion: checkout.snapshotVersion + 1,
+				status: "AWAITING_PAYMENT",
+				pricing: {
+					update: {
+						shippingFeeKobo: pricingSnapshot.shipping_fee_kobo,
+						grandTotalKobo: pricingSnapshot.grand_total_kobo,
+					},
+				},
+			},
+			include: { pricing: true },
+		});
+
+		return res.status(200).json({
+			checkout: {
+				id: updatedCheckout.id,
+				status: toApiStatus(updatedCheckout.status),
+				pricing_snapshot: pricingSnapshot,
+				snapshot_version: updatedCheckout.snapshotVersion,
+			},
+		});
+	} catch (error: any) {
+		if (error instanceof ShippingConfigError) {
+			return res.status(400).json({ error: "Shipping not configured" });
+		}
+		return res.status(400).json({ message: error.message || "Failed to select shipping" });
+	}
+};
+
+export const initializePayment = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		const userEmail = req.user?.email;
+		if (!userId || !userEmail) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+
+		const { id } = req.params;
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid checkout id" });
+		}
+
+		const checkout = await prisma.checkout.findFirst({
+			where: { id, userId },
+			include: { pricing: true, shippingAddress: true },
+		});
+		if (!checkout) {
+			return res.status(404).json({ message: "Checkout not found" });
+		}
+
+		if (isCheckoutExpired(checkout)) {
+			await prisma.checkout.update({
+				where: { id: checkout.id },
+				data: { status: "EXPIRED" },
+			});
+			return res.status(400).json({ message: "Checkout expired" });
+		}
+
+		if (!checkout.shippingAddress) {
+			return res.status(400).json({ message: "Shipping address required" });
+		}
+
+		if (checkout.status !== "AWAITING_PAYMENT") {
+			return res.status(400).json({ message: "Checkout not ready for payment" });
+		}
+
+		const cart = await prisma.cart.findUnique({ where: { userId } });
+		if (!cart) {
+			return res.status(400).json({ message: "Cart not found" });
+		}
+
+		if (checkout.cartUpdatedAt && cart.updatedAt.getTime() !== checkout.cartUpdatedAt.getTime()) {
+			return res.status(409).json({ message: "Cart changed. Please reprice checkout." });
+		}
+
+		if (
+			checkout.paystackReference &&
+			checkout.paystackAuthorizationUrl &&
+			checkout.paystackInitSnapshotVersion === checkout.snapshotVersion
+		) {
+			return res.status(200).json({
+				authorization_url: checkout.paystackAuthorizationUrl,
+				reference: checkout.paystackReference,
+			});
+		}
+
+		if (!checkout.pricing) {
+			return res.status(400).json({ message: "Pricing snapshot missing" });
+		}
+
+		const reference = `CHK_${checkout.id}_${Date.now()}`;
+		const initResponse = await paystackService.initializeTransaction({
+			email: userEmail,
+			amount_kobo: checkout.pricing.grandTotalKobo,
+			reference,
+			metadata: {
+				checkout_id: checkout.id,
+				user_id: userId,
+			},
+		});
+
+		await prisma.checkout.update({
+			where: { id: checkout.id },
+			data: {
+				paystackReference: initResponse.reference,
+				paystackAuthorizationUrl: initResponse.authorization_url,
+				paystackAccessCode: initResponse.access_code,
+				paystackInitSnapshotVersion: checkout.snapshotVersion,
+			},
+		});
+
+		return res.status(200).json({
+			authorization_url: initResponse.authorization_url,
+			reference: initResponse.reference,
+		});
+	} catch (error: any) {
+		return res.status(400).json({ message: error.message || "Failed to initialize payment" });
+	}
+};

@@ -22,6 +22,7 @@ const envSchema = z.object({
 			}
 		)
 		.optional(),
+	MONGODB_URI: z.string().optional(),
 	JWT_SECRET: z.string(),
 	FRONTEND_URL: z.string().refine((val) => {
 		try {
@@ -31,6 +32,8 @@ const envSchema = z.object({
 			return false;
 		}
 	}, "Invalid URL format"),
+	PAYSTACK_SECRET_KEY: z.string(),
+	PAYSTACK_BASE_URL: z.string().optional(),
 });
 
 type Env = z.infer<typeof envSchema>;

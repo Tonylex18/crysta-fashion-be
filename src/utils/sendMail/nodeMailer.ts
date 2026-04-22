@@ -2,8 +2,7 @@ import nodemailer from 'nodemailer';
 
 const sendEmail = async (to: string, subject: string, text: string) => {
   try {
-    // Set up transporter
-    let transporter = nodemailer.createTransport({
+    const transporter = nodemailer.createTransport({
       host: "smtp.gmail.com",
       port: 587,
       secure: false,
@@ -14,7 +13,6 @@ const sendEmail = async (to: string, subject: string, text: string) => {
       },
     });
 
-    // Send email
     await transporter.sendMail({
       from: process.env.EMAIL_USER,
       to,
@@ -22,10 +20,13 @@ const sendEmail = async (to: string, subject: string, text: string) => {
       text,
     });
 
-    console.log('Email sent successfully');
+    console.log("Email sent successfully");
   } catch (error) {
-    console.error('Error sending email: ', error);
-    throw error;
+    console.error("Error sending email: ", error);
+    if (process.env.NODE_ENV === "production") {
+      throw error;
+    }
+    // In non-production, don't block core flows on email delivery.
   }
 };
 

@@ -13,7 +13,11 @@ export const app = express();
 // Only trust the first proxy in production, which is typically the reverse proxy (nginx, cloudflare, etc.)
 app.set('trust proxy', ENV.NODE_ENV === 'production' ? 1 : false);
 
-app.use(express.json());
+app.use(express.json({
+	verify: (req, _res, buf) => {
+		(req as any).rawBody = buf;
+	},
+}));
 app.use(cookieParser());
 
 // Serve static files from uploads directory
@@ -34,4 +38,7 @@ export const port = Number(ENV.PORT) || config.defaults.port;
 async function main() {
 	await bootstrap.handleDBConnect(app);
 }
-main();
+
+if (ENV.NODE_ENV !== "test") {
+	main();
+}

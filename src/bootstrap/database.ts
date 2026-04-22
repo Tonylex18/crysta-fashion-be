@@ -1,13 +1,13 @@
 import { Application } from "express";
-import mongoose, { ConnectOptions } from "mongoose";
 import logger from "../utils/logging";
+import { prisma } from "../utils/prisma";
+import { ensureShippingSettings } from "../modules/shipping/shipping.service";
 
-const handleDBConnect = async (app: Application) => {
-	const MONGODB_URI = process.env.MONGODB_URI as string;
+const handleDBConnect = async (_app: Application) => {
 	try {
-		await mongoose.connect(MONGODB_URI, {} as ConnectOptions);
-		// await RunSeeders();
-		logger.general.info(`connected to database successfully.`);
+		await prisma.$connect();
+		await ensureShippingSettings();
+		logger.general.info("connected to Postgres successfully.");
 	} catch (err) {
 		logger.general.error("Database connection error:", err);
 	}

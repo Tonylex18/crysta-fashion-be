@@ -3,6 +3,7 @@ export interface DeliveryInfo {
     firstName: string;
     lastName: string;
     address: string;
+    state?: string | null;
     cityTown: string;
     zipCode: string;
     mobile: string;

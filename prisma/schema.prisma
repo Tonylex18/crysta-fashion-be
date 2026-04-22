@@ -1,0 +1,459 @@
+// Prisma schema for crystabel
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING_FULFILLMENT
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  ABANDONED
+  REFUND_PENDING
+  REFUNDED
+  REFUND_FAILED
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum CheckoutStatus {
+  AWAITING_ADDRESS
+  AWAITING_PAYMENT
+  COMPLETED
+  EXPIRED
+}
+
+enum PaymentProvider {
+  PAYSTACK
+}
+
+model User {
+  id               String          @id @default(uuid())
+  email            String          @unique
+  password         String
+  passwordHash     String
+  name             String?
+  phone            String?
+  role             UserRole        @default(USER)
+  isEmailVerified  Boolean         @default(false)
+  otp              Int?
+  otpExpiration    DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  addresses        Address[]
+  deliveryInformation DeliveryInformation?
+  carts            Cart[]
+  checkouts        Checkout[]
+  orders           Order[]
+  payments         Payment[]
+  wishlistItems    WishlistItem[]
+  reviews          Review[]
+
+  @@index([email])
+}
+
+model Address {
+  id         String   @id @default(uuid())
+  user       User     @relation(fields: [userId], references: [id])
+  userId     String
+  state      String
+  city       String
+  street     String
+  landmark   String?
+  phone      String
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model DeliveryInformation {
+  id         String   @id @default(uuid())
+  user       User     @relation(fields: [userId], references: [id])
+  userId     String   @unique
+  firstName  String
+  lastName   String
+  address    String
+  state      String?
+  cityTown   String
+  zipCode    String
+  mobile     String
+  email      String
+  isDefault  Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model FlashSale {
+  id                 String   @id @default(uuid())
+  title              String
+  subtitle           String?
+  discountPercentage Int
+  startsAt           DateTime
+  endsAt             DateTime
+  isEnabled          Boolean  @default(true)
+  ctaLabel           String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([isEnabled, startsAt, endsAt])
+}
+
+model Category {
+  id              String    @id @default(uuid())
+  name            String    @unique
+  slug            String    @unique
+  description     String?
+  imageUrl        String?
+  parentId        String?
+  parent          Category? @relation("CategoryToCategory", fields: [parentId], references: [id])
+  children        Category[] @relation("CategoryToCategory")
+  isActive        Boolean   @default(true)
+  sortOrder       Int       @default(0)
+  metaTitle       String?
+  metaDescription String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  products        Product[]
+
+  @@index([parentId])
+  @@index([isActive])
+}
+
+model Product {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  description String?
+  price       Float?
+  priceKobo   Int?
+  compareAtPrice Float?
+  weightGrams Int      @default(0)
+  weight      Float?
+  isFragile   Boolean  @default(false)
+  isOversize  Boolean  @default(false)
+  stock       Int      @default(0)
+  sku         String?  @unique
+  featured    Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  ratingAverage Float  @default(0)
+  ratingCount Int      @default(0)
+  imageUrl    String?
+  images      String[]
+  sizes       String[]
+  colors      String[]
+  tags        String[]
+  metaTitle   String?
+  metaDescription String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  category    Category? @relation(fields: [categoryId], references: [id])
+  categoryId  String?
+
+  cartItems   CartItem[]
+  orderItems  OrderItem[]
+  checkoutItems CheckoutItem[]
+  wishlistItems WishlistItem[]
+  reviews     Review[]
+
+  @@index([categoryId])
+  @@index([featured, isActive])
+  @@index([price])
+}
+
+model WishlistItem {
+  id        String   @id @default(uuid())
+  user      User     @relation(fields: [userId], references: [id])
+  userId    String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+  @@index([userId])
+  @@index([productId])
+}
+
+model Cart {
+  id        String     @id @default(uuid())
+  user      User       @relation(fields: [userId], references: [id])
+  userId    String
+  items     CartItem[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@unique([userId])
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  cart      Cart     @relation(fields: [cartId], references: [id])
+  cartId    String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String
+  quantity  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([cartId, productId])
+  @@index([productId])
+}
+
+model Checkout {
+  id                 String         @id @default(uuid())
+  user               User           @relation(fields: [userId], references: [id])
+  userId             String
+  status             CheckoutStatus @default(AWAITING_ADDRESS)
+  snapshotVersion    Int            @default(1)
+  cartUpdatedAt      DateTime?
+  expiresAt          DateTime
+
+  pricing            CheckoutPricing?
+  shippingAddress    CheckoutAddress?
+  items              CheckoutItem[]
+
+  paystackReference         String?  @unique
+  paystackAuthorizationUrl  String?
+  paystackAccessCode        String?
+  paystackInitSnapshotVersion Int?
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+}
+
+model CheckoutItem {
+  id         String   @id @default(uuid())
+  checkout   Checkout @relation(fields: [checkoutId], references: [id])
+  checkoutId String
+  product    Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productId  String?
+  name       String
+  priceKobo  Int
+  weightGrams Int
+  isFragile  Boolean  @default(false)
+  isOversize Boolean  @default(false)
+  quantity   Int
+
+  @@index([checkoutId])
+  @@index([productId])
+}
+
+model CheckoutPricing {
+  id                  String   @id @default(uuid())
+  checkout            Checkout @relation(fields: [checkoutId], references: [id])
+  checkoutId          String   @unique
+  itemsSubtotalKobo   Int
+  discountsTotalKobo  Int
+  shippingFeeKobo     Int
+  taxKobo             Int
+  grandTotalKobo      Int
+}
+
+model CheckoutAddress {
+  id          String   @id @default(uuid())
+  checkout    Checkout @relation(fields: [checkoutId], references: [id])
+  checkoutId  String   @unique
+  state       String
+  city        String
+  street      String
+  landmark    String?
+  phone       String
+}
+
+model Order {
+  id        String      @id @default(uuid())
+  user      User        @relation(fields: [userId], references: [id])
+  userId    String
+  status    OrderStatus @default(PENDING_FULFILLMENT)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  items     OrderItem[]
+  address   OrderAddress?
+  totals    OrderTotals?
+  payment   OrderPayment?
+  payments  Payment[]
+  refunds   Refund[]
+  reviews   Review[]
+
+  @@index([userId])
+}
+
+model OrderItem {
+  id         String   @id @default(uuid())
+  order      Order    @relation(fields: [orderId], references: [id])
+  orderId    String
+  product    Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  productId  String?
+  name       String
+  priceKobo  Int
+  weightGrams Int
+  isFragile  Boolean  @default(false)
+  isOversize Boolean  @default(false)
+  quantity   Int
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model OrderAddress {
+  id        String   @id @default(uuid())
+  order     Order    @relation(fields: [orderId], references: [id])
+  orderId   String   @unique
+  state     String
+  city      String
+  street    String
+  landmark  String?
+  phone     String
+}
+
+model OrderTotals {
+  id                 String   @id @default(uuid())
+  order              Order    @relation(fields: [orderId], references: [id])
+  orderId            String   @unique
+  itemsSubtotalKobo  Int
+  discountsTotalKobo Int
+  shippingFeeKobo    Int
+  taxKobo            Int
+  grandTotalKobo     Int
+}
+
+model ShippingSettings {
+  id               String   @id @default(uuid())
+  bufferPercentage Float?
+  defaultFeeKobo   Int?
+  minimumFeeKobo   Int?
+  singleton        Boolean  @default(true) @unique
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model ShippingRate {
+  id          String   @id @default(uuid())
+  state       String   @unique
+  baseFeeKobo Int
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  lastUpdated DateTime @updatedAt
+}
+
+model State {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  capital   String?
+  latitude  Float?
+  longitude Float?
+  cities    City[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model City {
+  id        String   @id @default(uuid())
+  name      String
+  state     State    @relation(fields: [stateId], references: [id])
+  stateId   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([stateId, name])
+  @@index([stateId])
+}
+
+model OrderPayment {
+  id         String          @id @default(uuid())
+  order      Order           @relation(fields: [orderId], references: [id])
+  orderId    String          @unique
+  provider   PaymentProvider
+  reference  String          @unique
+  status     PaymentStatus
+  paidAt     DateTime?
+}
+
+model Refund {
+  id              String       @id @default(uuid())
+  order           Order        @relation(fields: [orderId], references: [id])
+  orderId         String       @unique
+  paymentReference String
+  amountKobo      Int
+  status          RefundStatus @default(PENDING)
+  createdAt       DateTime     @default(now())
+  processedAt     DateTime?
+
+  @@index([paymentReference])
+}
+
+model Payment {
+  id              String         @id @default(uuid())
+  user            User           @relation(fields: [userId], references: [id])
+  userId          String
+  order           Order?         @relation(fields: [orderId], references: [id])
+  orderId         String?
+  email           String
+  amountKobo      Int
+  reference       String         @unique
+  paystackReference String?
+  status          PaymentStatus  @default(PENDING)
+  paymentMethod   String?
+  channel         String?
+  currency        String         @default("NGN")
+  paidAt          DateTime?
+  metadata        Json?
+  paystackResponse Json?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([userId])
+  @@index([status])
+}
+
+model Review {
+  id        String   @id @default(uuid())
+  user      User     @relation(fields: [userId], references: [id])
+  userId    String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   String
+  rating    Int
+  title     String?
+  comment   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, productId, orderId])
+  @@index([productId])
+  @@index([userId])
+  @@index([orderId])
+}

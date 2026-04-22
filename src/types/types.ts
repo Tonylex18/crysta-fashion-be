@@ -9,10 +9,10 @@ declare global {
         role: Role;
         email: string;
       };
+      rawBody?: Buffer;
     }
   }
 }
 
 export {};
-
 

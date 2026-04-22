@@ -1,461 +1,382 @@
 import { Request, Response } from "express";
-import CartItem from "../../database/models/CartItem";
-import OrderItem from "../../database/models/OrderItem";
-import Order from "../../database/models/Order";
+import { prisma } from "../../utils/prisma";
+import { Role } from "../../shared/enums/user-role.enum";
+import { OrderStatus, PaymentStatus, RefundStatus } from "../../generated/prisma/client";
+import { reconcileRefundStatus, refundViaPaystack } from "../payments/refund.service";
 
-// Create order from cart
-export const createOrder = async (req: Request, res: Response) => {
-    try {
-        const userId = (req as any).user?.id;
-        const {
-            shippingAddress,
-            billingAddress,
-            paymentMethod,
-            phoneNumber
-        } = req.body;
+const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-        if (!shippingAddress || !paymentMethod) {
-            return res.status(400).json({
-                success: false,
-                message: "Please provide shipping address and payment method"
-            });
-        }
-
-        // Get user's cart items
-        const cartItems = await CartItem.find({ user_id: userId }).populate("product_id");
-
-        if (!cartItems || cartItems.length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Cart is empty"
-            });
-        }
-
-        // Verify stock availability for all items
-        
-        for (const item of cartItems) {
-            const product = item.product_id as any;
-            if (product.stock < item.quantity) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Insufficient stock for ${product.name}`
-                });
-            }
-        }
-
-        // Calculate totals
-        const subtotal = cartItems.reduce((total, item) => total + (item.price * item.quantity), 0);
-        const shippingFee = subtotal > 10000 ? 0 : 500; // Free delivery over 10000
-        const tax = subtotal * 0.075; // 7.5% tax
-        const totalAmount = subtotal + shippingFee + tax;
-
-        // Create order
-        const newOrder = new Order({
-            user_id: userId,
-            orderNumber: generateOrderNumber(),
-            items: [],
-            subtotal,
-            shippingFee,
-            tax,
-            totalAmount,
-            total: totalAmount,
-            shipping_address: shippingAddress,
-            billingAddress: billingAddress || shippingAddress,
-            paymentMethod,
-            phoneNumber,
-            status: "pending",
-            paymentStatus: "pending"
-        });
-
-        await newOrder.save();
-
-        // Create order items and update product stock
-        for (const cartItem of cartItems) {
-            const product = cartItem.product_id as any;
-
-            const orderItem = new OrderItem({
-                order_id: newOrder._id,
-                product_id: cartItem.product_id,
-                quantity: cartItem.quantity,
-                price: cartItem.price,
-                subtotal: cartItem.price * cartItem.quantity,
-                color: cartItem.color,
-                size: cartItem.size,
-                specifications: cartItem.specifications || ''
-            });
-
-            await orderItem.save();
-            (newOrder as any).items.push(orderItem._id);
-
-            // Update product stock
-            product.stock -= cartItem.quantity;
-            await product.save();
-        }
-
-        await newOrder.save();
-
-        // Clear cart after order
-        await CartItem.deleteMany({ user_id: userId });
-
-        const populatedOrder = await Order.findById(newOrder._id)
-            .populate({
-                path: "items",
-                populate: {
-                    path: "product_id",
-                    select: "name image_url"
-                }
-            })
-            .populate("user_id", "name email");
-
-        return res.status(201).json({
-            success: true,
-            message: "Order created successfully",
-            data: populatedOrder
-        });
-    } catch (error: any) {
-        console.error("Create order error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "An error occurred while creating order",
-            error: error.message
-        });
-    }
+const normalizeOrderStatus = (status?: string) => {
+	switch (status) {
+		case OrderStatus.PENDING_FULFILLMENT:
+			return "pending";
+		case OrderStatus.PROCESSING:
+			return "confirmed";
+		case OrderStatus.SHIPPED:
+			return "shipped";
+		case OrderStatus.DELIVERED:
+			return "delivered";
+		case OrderStatus.CANCELLED:
+			return "cancelled";
+		default:
+			return status ? status.toLowerCase() : undefined;
+	}
 };
 
-// Get all orders for a user
-export const getUserOrders = async (req: Request, res: Response) => {
-    try {
-        const userId = (req as any).user?.id;
-        const { status, page = 1, limit = 10 } = req.query;
-
-        const filter: any = { user_id: userId };
-        if (status) filter.status = status;
-
-        const skip = (Number(page) - 1) * Number(limit);
-
-        const orders = await Order.find(filter)
-            .populate({
-                path: "items",
-                populate: {
-                    path: "product_id",
-                    select: "name image_url price"
-                }
-            })
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(Number(limit));
-
-        const total = await Order.countDocuments(filter);
-
-        return res.status(200).json({
-            success: true,
-            data: orders,
-            pagination: {
-                currentPage: Number(page),
-                totalPages: Math.ceil(total / Number(limit)),
-                totalItems: total,
-                itemsPerPage: Number(limit)
-            }
-        });
-    } catch (error: any) {
-        console.error("Get user orders error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "An error occurred while fetching orders",
-            error: error.message
-        });
-    }
+const normalizePaymentStatus = (status?: PaymentStatus | null) => {
+	switch (status) {
+		case PaymentStatus.SUCCESS:
+			return "paid";
+		case PaymentStatus.PENDING:
+			return "pending";
+		case PaymentStatus.FAILED:
+		case PaymentStatus.ABANDONED:
+			return "failed";
+		case PaymentStatus.REFUND_PENDING:
+			return "refund_pending";
+		case PaymentStatus.REFUNDED:
+			return "refunded";
+		case PaymentStatus.REFUND_FAILED:
+			return "refund_failed";
+	}
+	return status ? String(status).toLowerCase() : undefined;
 };
 
-// Get all orders (Admin)
-export const getAllOrders = async (req: Request, res: Response) => {
-    try {
-        const { status, page = 1, limit = 20, startDate, endDate } = req.query;
-
-        const filter: any = {};
-        if (status) filter.status = status;
-        
-        if (startDate || endDate) {
-            filter.createdAt = {};
-            if (startDate) filter.createdAt.$gte = new Date(startDate as string);
-            if (endDate) filter.createdAt.$lte = new Date(endDate as string);
-        }
-
-        const skip = (Number(page) - 1) * Number(limit);
-
-        const orders = await Order.find(filter)
-            .populate("user_id", "name email")
-            .populate({
-                path: "items",
-                populate: {
-                    path: "product_id",
-                    select: "name image_url price"
-                }
-            })
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(Number(limit));
-
-        const total = await Order.countDocuments(filter);
-
-        return res.status(200).json({
-            success: true,
-            data: orders,
-            pagination: {
-                currentPage: Number(page),
-                totalPages: Math.ceil(total / Number(limit)),
-                totalItems: total,
-                itemsPerPage: Number(limit)
-            }
-        });
-    } catch (error: any) {
-        console.error("Get all orders error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "An error occurred while fetching orders",
-            error: error.message
-        });
-    }
+const mapOrder = (order: any) => {
+	return {
+		_id: order.id,
+		id: order.id,
+		user_id: order.userId,
+		order_status: normalizeOrderStatus(order.status),
+		payment_status: normalizePaymentStatus(order.payment?.status),
+		payment_reference: order.payment?.reference,
+		user: order.user
+			? {
+				id: order.user.id,
+				name: order.user.name,
+				email: order.user.email,
+			  }
+			: undefined,
+		status: order.status.toLowerCase(),
+		createdAt: order.createdAt,
+		updatedAt: order.updatedAt,
+		items: (order.items || []).map((item: any) => ({
+			_id: item.id,
+			id: item.id,
+			product_id: item.productId,
+			name: item.name,
+			price_kobo: item.priceKobo,
+			weight_grams: item.weightGrams,
+			is_fragile: item.isFragile,
+			is_oversize: item.isOversize,
+			quantity: item.quantity,
+		})),
+		address: order.address
+			? {
+				state: order.address.state,
+				city: order.address.city,
+				street: order.address.street,
+				landmark: order.address.landmark ?? undefined,
+				phone: order.address.phone,
+			  }
+			: null,
+		totals: order.totals
+			? {
+				items_subtotal_kobo: order.totals.itemsSubtotalKobo,
+				discounts_total_kobo: order.totals.discountsTotalKobo,
+				shipping_fee_kobo: order.totals.shippingFeeKobo,
+				tax_kobo: order.totals.taxKobo,
+				grand_total_kobo: order.totals.grandTotalKobo,
+			  }
+			: null,
+		payment: order.payment
+			? {
+				provider: order.payment.provider?.toLowerCase(),
+				reference: order.payment.reference,
+				status: order.payment.status?.toLowerCase(),
+				paid_at: order.payment.paidAt,
+			  }
+			: null,
+	};
 };
 
-// Get single order
+const syncOrderRefundIfNeeded = async (order: any) => {
+	const paymentStatus = order.payment?.status as PaymentStatus | undefined;
+	const latestRefund = Array.isArray(order.refunds) ? order.refunds[0] : undefined;
+	const refundStatus = latestRefund?.status as RefundStatus | undefined;
+
+	if (
+		paymentStatus !== PaymentStatus.REFUND_PENDING &&
+		refundStatus !== RefundStatus.PENDING
+	) {
+		return false;
+	}
+
+	if (!order.payment?.reference) {
+		return false;
+	}
+
+	try {
+		return await reconcileRefundStatus({
+			orderId: order.id,
+			reference: order.payment.reference,
+			paymentStatus,
+			refundStatus,
+		});
+	} catch (error: any) {
+		console.error(`Refund reconciliation failed for order ${order.id}:`, error.message || error);
+		return false;
+	}
+};
+
 export const getOrderById = async (req: Request, res: Response) => {
-    try {
-        const { id } = req.params;
+	try {
+		const userId = req.user?.id;
+		const role = req.user?.role;
+		const { id } = req.params;
 
-        const order = await Order.findById(id)
-            .populate("user_id", "name email")
-            .populate({
-                path: "items",
-                populate: {
-                    path: "product_id",
-                    select: "name image_url price"
-                }
-            });
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid order id" });
+		}
 
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: "Order not found"
-            });
-        }
+		const order = await prisma.order.findFirst({
+			where: role === Role.ADMIN ? { id } : { id, userId },
+			include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+		});
 
-        return res.status(200).json({
-            success: true,
-            data: order
-        });
-    } catch (error: any) {
-        console.error("Get order error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "An error occurred while fetching order",
-            error: error.message
-        });
-    }
+		if (!order) {
+			return res.status(404).json({ message: "Order not found" });
+		}
+
+		const wasUpdated = await syncOrderRefundIfNeeded(order);
+		if (wasUpdated) {
+			const refreshedOrder = await prisma.order.findFirst({
+				where: role === Role.ADMIN ? { id } : { id, userId },
+				include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+			});
+
+			if (refreshedOrder) {
+				return res.status(200).json(mapOrder(refreshedOrder));
+			}
+		}
+
+		return res.status(200).json(mapOrder(order));
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to fetch order" });
+	}
 };
 
-// Update order status
+export const getOrderByReference = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		const role = req.user?.role;
+		const { reference } = req.params;
+
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+		if (!reference) {
+			return res.status(400).json({ message: "Reference is required" });
+		}
+
+		const order = await prisma.order.findFirst({
+			where: role === Role.ADMIN
+				? { payment: { reference } }
+				: { userId, payment: { reference } },
+			include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+		});
+
+		if (!order) {
+			return res.status(404).json({ message: "Order not found" });
+		}
+
+		const wasUpdated = await syncOrderRefundIfNeeded(order);
+		if (wasUpdated) {
+			const refreshedOrder = await prisma.order.findFirst({
+				where: role === Role.ADMIN
+					? { payment: { reference } }
+					: { userId, payment: { reference } },
+				include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+			});
+
+			if (refreshedOrder) {
+				return res.status(200).json(mapOrder(refreshedOrder));
+			}
+		}
+
+		return res.status(200).json(mapOrder(order));
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to fetch order" });
+	}
+};
+
+export const listOrders = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		const role = req.user?.role;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+
+		const orders = await prisma.order.findMany({
+			where: role === Role.ADMIN ? {} : { userId },
+			orderBy: { createdAt: "desc" },
+			include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+		});
+
+		const syncResults = await Promise.all(orders.map((order) => syncOrderRefundIfNeeded(order)));
+		if (syncResults.some(Boolean)) {
+			const refreshedOrders = await prisma.order.findMany({
+				where: role === Role.ADMIN ? {} : { userId },
+				orderBy: { createdAt: "desc" },
+				include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+			});
+
+			return res.status(200).json({ orders: refreshedOrders.map(mapOrder) });
+		}
+
+		return res.status(200).json({ orders: orders.map(mapOrder) });
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to fetch orders" });
+	}
+};
+
+const parseOrderStatus = (value: string) => {
+	const normalized = value.replace(/\s+/g, "_").toUpperCase();
+	if (normalized === "PENDING") {
+		return OrderStatus.PENDING_FULFILLMENT;
+	}
+	if (normalized === "CONFIRMED") {
+		return OrderStatus.PROCESSING;
+	}
+	const allowed = new Set(Object.values(OrderStatus));
+	return allowed.has(normalized as OrderStatus) ? (normalized as OrderStatus) : null;
+};
+
+const parsePaymentStatus = (value: string) => {
+	const normalized = value.replace(/\s+/g, "_").toUpperCase();
+	if (normalized === "PAID") {
+		return PaymentStatus.SUCCESS;
+	}
+	const allowed = new Set(Object.values(PaymentStatus));
+	return allowed.has(normalized as PaymentStatus) ? (normalized as PaymentStatus) : null;
+};
+
 export const updateOrderStatus = async (req: Request, res: Response) => {
-    try {
-        const { id } = req.params;
-        const { status } = req.body;
+	try {
+		const role = req.user?.role;
+		if (role !== Role.ADMIN) {
+			return res.status(403).json({ message: "Forbidden" });
+		}
 
-        const validStatuses = ["pending", "processing", "shipped", "delivered", "cancelled"];
+		const { id } = req.params;
+		const { status } = req.body;
 
-        if (!validStatuses.includes(status)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid status"
-            });
-        }
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid order id" });
+		}
+		if (!status) {
+			return res.status(400).json({ message: "Status is required" });
+		}
 
-        const order = await Order.findById(id);
+		const parsed = parseOrderStatus(String(status));
+		if (!parsed) {
+			return res.status(400).json({ message: "Invalid status value" });
+		}
 
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: "Order not found"
-            });
-        }
+		const order = await prisma.order.update({
+			where: { id },
+			data: { status: parsed },
+			include: { items: true, address: true, totals: true, payment: true, user: true },
+		});
 
-        order.status = status;
-
-        if (status === "delivered") {
-            (order as any).deliveredAt = new Date();
-        }
-
-        await order.save();
-
-        return res.status(200).json({
-            success: true,
-            message: "Order status updated successfully",
-            data: order
-        });
-    } catch (error: any) {
-        console.error("Update order status error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "An error occurred while updating order status",
-            error: error.message
-        });
-    }
+		return res.status(200).json(mapOrder(order));
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to update order status" });
+	}
 };
 
-// Update payment status
 export const updatePaymentStatus = async (req: Request, res: Response) => {
-    try {
-        const { id } = req.params;
-        const { paymentStatus } = req.body;
+	try {
+		const role = req.user?.role;
+		if (role !== Role.ADMIN) {
+			return res.status(403).json({ message: "Forbidden" });
+		}
 
-        const order = await Order.findByIdAndUpdate(
-            id,
-            { paymentStatus },
-            { new: true }
-        );
+		const { id } = req.params;
+		const { paymentStatus } = req.body;
 
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: "Order not found"
-            });
-        }
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid order id" });
+		}
+		if (!paymentStatus) {
+			return res.status(400).json({ message: "paymentStatus is required" });
+		}
 
-        return res.status(200).json({
-            success: true,
-            message: "Payment status updated successfully",
-            data: order
-        });
-    } catch (error: any) {
-        console.error("Update payment status error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to update payment status",
-            error: error.message
-        });
-    }
+		const parsed = parsePaymentStatus(String(paymentStatus));
+		if (!parsed) {
+			return res.status(400).json({ message: "Invalid payment status value" });
+		}
+
+		const order = await prisma.order.update({
+			where: { id },
+			data: { payment: { update: { status: parsed } } },
+			include: { items: true, address: true, totals: true, payment: true, user: true },
+		});
+
+		return res.status(200).json(mapOrder(order));
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to update payment status" });
+	}
 };
 
-// Cancel order
 export const cancelOrder = async (req: Request, res: Response) => {
-    try {
-        const { id } = req.params;
-        const userId = (req as any).user?.id;
+	try {
+		const role = req.user?.role;
+		if (role !== Role.ADMIN) {
+			return res.status(403).json({ message: "Forbidden" });
+		}
 
-        const order = await Order.findById(id);
+		const { id } = req.params;
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid order id" });
+		}
 
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: "Order not found"
-            });
-        }
+		const order = await prisma.order.findFirst({
+			where: { id },
+			include: { payment: true, totals: true, items: true, address: true, user: true },
+		});
 
-        // Check if user owns the order
-        if ((order as any).user_id.toString() !== userId.toString()) {
-            return res.status(403).json({
-                success: false,
-                message: "Unauthorized to cancel this order"
-            });
-        }
+		if (!order) {
+			return res.status(404).json({ message: "Order not found" });
+		}
 
-        if (order.status === "delivered" || order.status === "cancelled") {
-            return res.status(400).json({
-                success: false,
-                message: `Cannot cancel ${order.status} order`
-            });
-        }
+		const updated = await prisma.order.update({
+			where: { id },
+			data: { status: OrderStatus.CANCELLED },
+			include: { payment: true, totals: true, items: true, address: true, user: true },
+		});
 
-        // Restore product stock
-        const orderItems = await OrderItem.find({ order_id: id }).populate("product_id");
-        
-        for (const item of orderItems) {
-            const product = item.product_id as any;
-            product.stock += item.quantity;
-            await product.save();
-        }
+		if (updated.payment?.status === PaymentStatus.SUCCESS) {
+			try {
+				await refundViaPaystack({
+					id: updated.id,
+					payment: updated.payment,
+					totals: updated.totals,
+				});
+			} catch (error: any) {
+				return res.status(202).json({
+					message: error.message || "Refund initiation failed",
+					...mapOrder(updated),
+				});
+			}
+		}
 
-        order.status = "cancelled";
-        (order as any).cancelledAt = new Date();
-        await order.save();
-
-        return res.status(200).json({
-            success: true,
-            message: "Order cancelled successfully",
-            data: order
-        });
-    } catch (error: any) {
-        console.error("Cancel order error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "An error occurred while cancelling order",
-            error: error.message
-        });
-    }
-};
-
-// Get order statistics (Admin)
-export const getOrderStatistics = async (req: Request, res: Response) => {
-    try {
-        const totalOrders = await Order.countDocuments();
-        const pendingOrders = await Order.countDocuments({ status: "pending" });
-        const processingOrders = await Order.countDocuments({ status: "processing" });
-        const deliveredOrders = await Order.countDocuments({ status: "delivered" });
-        const cancelledOrders = await Order.countDocuments({ status: "cancelled" });
-
-        const totalRevenue = await Order.aggregate([
-            { $match: { status: "delivered", paymentStatus: "paid" } },
-            { $group: { _id: null, total: { $sum: "$totalAmount" } } }
-        ]);
-
-        const monthlyRevenue = await Order.aggregate([
-            {
-                $match: {
-                    status: "delivered",
-                    paymentStatus: "paid",
-                    createdAt: {
-                        $gte: new Date(new Date().setMonth(new Date().getMonth() - 1))
-                    }
-                }
-            },
-            { $group: { _id: null, total: { $sum: "$totalAmount" } } }
-        ]);
-
-        return res.status(200).json({
-            success: true,
-            data: {
-                totalOrders,
-                pendingOrders,
-                processingOrders,
-                deliveredOrders,
-                cancelledOrders,
-                totalRevenue: totalRevenue[0]?.total || 0,
-                monthlyRevenue: monthlyRevenue[0]?.total || 0
-            }
-        });
-    } catch (error: any) {
-        console.error("Get order statistics error:", error);
-        return res.status(500).json({
-            success: false,
-            message: "An error occurred while fetching order statistics",
-            error: error.message
-        });
-    }
-};
-
-// Helper function to generate order number
-function generateOrderNumber(): string {
-    const timestamp = Date.now().toString();
-    const random = Math.floor(Math.random() * 10000).toString().padStart(4, "0");
-    return `ORD-${timestamp.slice(-8)}-${random}`;
-}
-
-export const orderController = {
-    createOrder,
-    getUserOrders,
-    getAllOrders,
-    getOrderById,
-    updateOrderStatus,
-    updatePaymentStatus,
-    cancelOrder,
-    getOrderStatistics
+		return res.status(200).json(mapOrder(updated));
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to cancel order" });
+	}
 };

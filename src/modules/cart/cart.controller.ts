@@ -1,269 +1,268 @@
 import { Request, Response } from "express";
-import CartItem from "../../database/models/CartItem";
-import mongoose from "mongoose";
+import { prisma } from "../../utils/prisma";
+import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
+
+const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const buildCartResponse = async (userId: string) => {
+	const cart = await prisma.cart.findUnique({
+		where: { userId },
+		include: {
+			items: {
+				include: {
+					product: true,
+				},
+			},
+		},
+	});
+
+	if (!cart) {
+		return {
+			cart_id: null,
+			user_id: userId,
+			items: [],
+			items_subtotal_kobo: 0,
+			updated_at: null,
+		};
+	}
+
+	const flashSale = await getCurrentFlashSale();
+
+	const items = cart.items
+		.map((item) => {
+			const product = item.product;
+			if (!product) return null;
+			const pricing = getProductPricing(product, flashSale);
+
+			return {
+				product_id: product.id,
+				name: product.name,
+				price_kobo: pricing.displayPriceKobo,
+				original_price_kobo: pricing.basePriceKobo,
+				compare_at_price_kobo:
+					typeof pricing.displayCompareAtPrice === "number"
+						? Math.round(pricing.displayCompareAtPrice * 100)
+						: undefined,
+				flash_sale_active: pricing.flashSaleActive,
+				weight_grams: product.weightGrams || 0,
+				is_fragile: Boolean(product.isFragile),
+				is_oversize: Boolean(product.isOversize),
+				image_url: product.imageUrl ?? undefined,
+				quantity: item.quantity,
+			};
+		})
+		.filter(Boolean) as Array<any>;
+
+	const subtotal = items.reduce(
+		(total: number, item: { price_kobo: number; quantity: number }) => total + item.price_kobo * item.quantity,
+		0
+	);
+
+	return {
+		cart_id: cart.id,
+		user_id: cart.userId,
+		items,
+		items_subtotal_kobo: subtotal,
+		updated_at: cart.updatedAt,
+	};
+};
+
+export const getCart = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+
+		const response = await buildCartResponse(userId);
+		return res.status(200).json(response);
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to fetch cart" });
+	}
+};
 
 export const addCartItem = async (req: Request, res: Response) => {
-  try {
-    const userId = req.user?.id;
-    const { productId, size, color, price, quantity = 1 } = req.body;
-    
-    if (!userId) {
-      return res.status(401).json({ 
-        success: false,
-        message: "Unauthorized" 
-      });
-    }
-    
-    if (!productId) {
-      return res.status(400).json({ 
-        success: false,
-        message: "productId is required" 
-      });
-    }
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
 
-    // Validate productId format
-    if (!mongoose.Types.ObjectId.isValid(productId)) {
-      return res.status(400).json({ 
-        success: false,
-        message: "Invalid productId format" 
-      });
-    }
+		const { product_id, quantity } = req.body;
+		if (!product_id || !quantity) {
+			return res.status(400).json({ message: "product_id and quantity are required" });
+		}
 
-    // Validate quantity
-    const parsedQuantity = Number(quantity);
-    if (isNaN(parsedQuantity) || parsedQuantity < 1) {
-      return res.status(400).json({ 
-        success: false,
-        message: "Quantity must be a number greater than 0" 
-      });
-    }
+		if (!uuidRegex.test(product_id)) {
+			return res.status(400).json({ message: "Invalid product_id" });
+		}
 
-    // Check if item already exists with same product, size, and color
-    const existing = await CartItem.findOne({ 
-      user_id: userId, 
-      product_id: productId, 
-      size: size || null, 
-      color: color || null 
-    });
+		const parsedQuantity = Number(quantity);
+		if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
+			return res.status(400).json({ message: "Quantity must be a positive integer" });
+		}
 
-    if (existing) {
-      existing.quantity += parsedQuantity;
-      await existing.save();
-      await existing.populate("product_id");
-      
-      return res.status(200).json({
-        success: true,
-        message: "Cart item quantity updated",
-        data: existing
-      });
-    }
+		await prisma.$transaction(async (tx) => {
+			const product = await tx.product.findUnique({ where: { id: product_id } });
+			if (!product) {
+				throw new Error("PRODUCT_NOT_FOUND");
+			}
 
-    // Create new cart item
-    const cartCreated = await CartItem.create({ 
-      user_id: userId, 
-      product_id: productId, 
-      price,
-      size, 
-      color, 
-      quantity: parsedQuantity 
-    });
-    
-    await cartCreated.populate("product_id");
-    
-    return res.status(201).json({
-      success: true,
-      message: "Item added to cart",
-      data: cartCreated
-    });
-  } catch (error: any) {
-    console.error("Add cart item error:", error);
-    return res.status(500).json({ 
-      success: false,
-      message: "Failed to add item", 
-      error: error.message 
-    });
-  }
+			const cart = await tx.cart.upsert({
+				where: { userId },
+				create: { userId },
+				update: {},
+			});
+
+			const existingItem = await tx.cartItem.findUnique({
+				where: {
+					cartId_productId: { cartId: cart.id, productId: product_id },
+				},
+			});
+
+			const newQuantity = existingItem ? existingItem.quantity + parsedQuantity : parsedQuantity;
+			if (product.stock < newQuantity) {
+				throw new Error("INSUFFICIENT_STOCK");
+			}
+
+			if (existingItem) {
+				await tx.cartItem.update({
+					where: { id: existingItem.id },
+					data: { quantity: newQuantity },
+				});
+			} else {
+				await tx.cartItem.create({
+					data: {
+						cartId: cart.id,
+						productId: product_id,
+						quantity: parsedQuantity,
+					},
+				});
+			}
+		});
+
+		const response = await buildCartResponse(userId);
+		return res.status(200).json(response);
+	} catch (error: any) {
+		if (error.message === "PRODUCT_NOT_FOUND") {
+			return res.status(404).json({ message: "Product not found" });
+		}
+		if (error.message === "INSUFFICIENT_STOCK") {
+			return res.status(400).json({ message: "Insufficient stock" });
+		}
+		return res.status(500).json({ message: error.message || "Failed to add item" });
+	}
 };
-
-
-export const getCartItems = async (req: Request, res: Response) => {
-  try {
-    const userId = req.user?.id;
-    if (!userId) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-
-    const items = await CartItem.find({ user_id: userId })
-      .populate("product_id")
-      .sort({ createdAt: -1 });
-    
-    return res.status(200).json({
-      success: true,
-      count: items.length,
-      data: items
-    });
-  } catch (error: any) {
-    console.error("Get cart items error:", error);
-    return res.status(500).json({ 
-      success: false,
-      message: "Failed to fetch cart", 
-      error: error.message 
-    });
-  }
-};
-
 
 export const updateCartItem = async (req: Request, res: Response) => {
-  try {
-    const userId = req.user?.id;
-    const { id } = req.params;
-    const { quantity, size, color } = req.body;
-    
-    if (!userId) {
-      return res.status(401).json({ 
-        success: false,
-        message: "Unauthorized" 
-      });
-    }
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
 
-    // Validate cart item id
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ 
-        success: false,
-        message: "Invalid cart item ID" 
-      });
-    }
+		const { product_id } = req.params;
+		const { quantity } = req.body;
+		if (!uuidRegex.test(product_id)) {
+			return res.status(400).json({ message: "Invalid product_id" });
+		}
 
-    // Validate quantity if provided
-    if (quantity !== undefined) {
-      const parsedQuantity = Number(quantity);
-      if (isNaN(parsedQuantity) || parsedQuantity < 1) {
-        return res.status(400).json({ 
-          success: false,
-          message: "Quantity must be a number greater than 0" 
-        });
-      }
-    }
+		const parsedQuantity = Number(quantity);
+		if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1) {
+			return res.status(400).json({ message: "Quantity must be a positive integer" });
+		}
 
-    // Build update object
-    const updateData: any = {};
-    if (quantity !== undefined) updateData.quantity = Number(quantity);
-    if (size !== undefined) updateData.size = size;
-    if (color !== undefined) updateData.color = color;
+		await prisma.$transaction(async (tx) => {
+			const cart = await tx.cart.findUnique({ where: { userId } });
+			if (!cart) {
+				throw new Error("CART_NOT_FOUND");
+			}
 
-    if (Object.keys(updateData).length === 0) {
-      return res.status(400).json({ 
-        success: false,
-        message: "No valid fields to update" 
-      });
-    }
+			const item = await tx.cartItem.findUnique({
+				where: {
+					cartId_productId: { cartId: cart.id, productId: product_id },
+				},
+			});
+			if (!item) {
+				throw new Error("CART_ITEM_NOT_FOUND");
+			}
 
-    const item = await CartItem.findOneAndUpdate(
-      { _id: id, user_id: userId }, 
-      { $set: updateData }, 
-      { new: true, runValidators: true }
-    ).populate("product_id");
+			const product = await tx.product.findUnique({ where: { id: product_id } });
+			if (!product) {
+				throw new Error("PRODUCT_NOT_FOUND");
+			}
+			if (product.stock < parsedQuantity) {
+				throw new Error("INSUFFICIENT_STOCK");
+			}
 
-    if (!item) {
-      return res.status(404).json({ 
-        success: false,
-        message: "Cart item not found" 
-      });
-    }
+			await tx.cartItem.update({
+				where: { id: item.id },
+				data: { quantity: parsedQuantity },
+			});
+		});
 
-    return res.status(200).json({
-      success: true,
-      message: "Cart item updated",
-      data: item
-    });
-  } catch (error: any) {
-    console.error("Update cart item error:", error);
-    return res.status(500).json({ 
-      success: false,
-      message: "Failed to update item", 
-      error: error.message 
-    });
-  }
+		const response = await buildCartResponse(userId);
+		return res.status(200).json(response);
+	} catch (error: any) {
+		if (error.message === "CART_NOT_FOUND") {
+			return res.status(404).json({ message: "Cart not found" });
+		}
+		if (error.message === "CART_ITEM_NOT_FOUND") {
+			return res.status(404).json({ message: "Cart item not found" });
+		}
+		if (error.message === "PRODUCT_NOT_FOUND") {
+			return res.status(404).json({ message: "Product not found" });
+		}
+		if (error.message === "INSUFFICIENT_STOCK") {
+			return res.status(400).json({ message: "Insufficient stock" });
+		}
+		return res.status(500).json({ message: error.message || "Failed to update cart item" });
+	}
 };
 
 export const removeCartItem = async (req: Request, res: Response) => {
-  try {
-    const userId = req.user?.id;
-    const { id } = req.params;
-    
-    if (!userId) {
-      return res.status(401).json({ 
-        success: false,
-        message: "Unauthorized" 
-      });
-    }
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
 
-    // Validate cart item id
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ 
-        success: false,
-        message: "Invalid cart item ID" 
-      });
-    }
+		const { product_id } = req.params;
+		if (!uuidRegex.test(product_id)) {
+			return res.status(400).json({ message: "Invalid product_id" });
+		}
 
-    const deleted = await CartItem.findOneAndDelete({ 
-      _id: id, 
-      user_id: userId 
-    });
+		const cart = await prisma.cart.findUnique({ where: { userId } });
+		if (!cart) {
+			return res.status(404).json({ message: "Cart not found" });
+		}
 
-    if (!deleted) {
-      return res.status(404).json({ 
-        success: false,
-        message: "Cart item not found" 
-      });
-    }
+		await prisma.cartItem.deleteMany({
+			where: { cartId: cart.id, productId: product_id },
+		});
 
-    return res.status(200).json({ 
-      success: true,
-      message: "Cart item removed"
-    });
-  } catch (error: any) {
-    console.error("Remove cart item error:", error);
-    return res.status(500).json({ 
-      success: false,
-      message: "Failed to remove item", 
-      error: error.message 
-    });
-  }
+		const response = await buildCartResponse(userId);
+		return res.status(200).json(response);
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to remove cart item" });
+	}
 };
 
 export const clearCart = async (req: Request, res: Response) => {
-  try {
-    const userId = req.user?.id;
-    
-    if (!userId) {
-      return res.status(401).json({ 
-        success: false,
-        message: "Unauthorized" 
-      });
-    }
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
 
-    const result = await CartItem.deleteMany({ user_id: userId });
+		const cart = await prisma.cart.findUnique({ where: { userId } });
+		if (cart) {
+			await prisma.cartItem.deleteMany({ where: { cartId: cart.id } });
+		}
 
-    return res.status(200).json({ 
-      success: true,
-      message: "Cart cleared successfully",
-      deletedCount: result.deletedCount
-    });
-  } catch (error: any) {
-    console.error("Clear cart error:", error);
-    return res.status(500).json({ 
-      success: false,
-      message: "Failed to clear cart", 
-      error: error.message 
-    });
-  }
-};
-
-export const cartRoutes = {
-  getCartItems,
-  addCartItem,
-  updateCartItem,
-  removeCartItem,
-  clearCart
+		const response = await buildCartResponse(userId);
+		return res.status(200).json(response);
+	} catch (error: any) {
+		return res.status(500).json({ message: error.message || "Failed to clear cart" });
+	}
 };
