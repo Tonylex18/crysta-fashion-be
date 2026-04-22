@@ -5,8 +5,10 @@ import logger from "./utils/logging";
 
 const server = createServer(app)
 
+if (!process.env.VERCEL) {
+    server.listen(port, () => {
+        logger.general.info(`listening on ${config.apiEndPoint}.`);
+    });
+}
 
-server.listen(port, () => {
-    logger.general.info(`listening on ${config.apiEndPoint}.`);
-});
-
+export default app;

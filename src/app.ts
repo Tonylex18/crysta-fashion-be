@@ -42,3 +42,5 @@ async function main() {
 if (ENV.NODE_ENV !== "test") {
 	main();
 }
+
+export default app;
