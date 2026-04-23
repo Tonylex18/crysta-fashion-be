@@ -35,6 +35,7 @@ const buildCartResponse = async (userId: string) => {
 			const pricing = getProductPricing(product, flashSale);
 
 			return {
+				id: item.id,
 				product_id: product.id,
 				name: product.name,
 				price_kobo: pricing.displayPriceKobo,
@@ -47,6 +48,8 @@ const buildCartResponse = async (userId: string) => {
 				weight_grams: product.weightGrams || 0,
 				is_fragile: Boolean(product.isFragile),
 				is_oversize: Boolean(product.isOversize),
+				selected_size: item.selectedSize ?? undefined,
+				selected_color: item.selectedColor ?? undefined,
 				image_url: product.imageUrl ?? undefined,
 				quantity: item.quantity,
 			};
@@ -88,7 +91,7 @@ export const addCartItem = async (req: Request, res: Response) => {
 			return res.status(401).json({ message: "Unauthorized" });
 		}
 
-		const { product_id, quantity } = req.body;
+		const { product_id, quantity, selected_size, selected_color } = req.body;
 		if (!product_id || !quantity) {
 			return res.status(400).json({ message: "product_id and quantity are required" });
 		}
@@ -102,6 +105,11 @@ export const addCartItem = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Quantity must be a positive integer" });
 		}
 
+		const normalizedSelectedSize =
+			typeof selected_size === "string" && selected_size.trim() ? selected_size.trim() : null;
+		const normalizedSelectedColor =
+			typeof selected_color === "string" && selected_color.trim() ? selected_color.trim() : null;
+
 		await prisma.$transaction(async (tx: any) => {
 			const product = await tx.product.findUnique({ where: { id: product_id } });
 			if (!product) {
@@ -114,9 +122,12 @@ export const addCartItem = async (req: Request, res: Response) => {
 				update: {},
 			});
 
-			const existingItem = await tx.cartItem.findUnique({
+			const existingItem = await tx.cartItem.findFirst({
 				where: {
-					cartId_productId: { cartId: cart.id, productId: product_id },
+					cartId: cart.id,
+					productId: product_id,
+					selectedSize: normalizedSelectedSize,
+					selectedColor: normalizedSelectedColor,
 				},
 			});
 
@@ -135,6 +146,8 @@ export const addCartItem = async (req: Request, res: Response) => {
 					data: {
 						cartId: cart.id,
 						productId: product_id,
+						selectedSize: normalizedSelectedSize,
+						selectedColor: normalizedSelectedColor,
 						quantity: parsedQuantity,
 					},
 				});
@@ -161,10 +174,10 @@ export const updateCartItem = async (req: Request, res: Response) => {
 			return res.status(401).json({ message: "Unauthorized" });
 		}
 
-		const { product_id } = req.params;
+		const { item_id } = req.params;
 		const { quantity } = req.body;
-		if (!uuidRegex.test(product_id)) {
-			return res.status(400).json({ message: "Invalid product_id" });
+		if (!uuidRegex.test(item_id)) {
+			return res.status(400).json({ message: "Invalid item_id" });
 		}
 
 		const parsedQuantity = Number(quantity);
@@ -178,16 +191,12 @@ export const updateCartItem = async (req: Request, res: Response) => {
 				throw new Error("CART_NOT_FOUND");
 			}
 
-			const item = await tx.cartItem.findUnique({
-				where: {
-					cartId_productId: { cartId: cart.id, productId: product_id },
-				},
-			});
+			const item = await tx.cartItem.findFirst({ where: { id: item_id, cartId: cart.id } });
 			if (!item) {
 				throw new Error("CART_ITEM_NOT_FOUND");
 			}
 
-			const product = await tx.product.findUnique({ where: { id: product_id } });
+			const product = await tx.product.findUnique({ where: { id: item.productId } });
 			if (!product) {
 				throw new Error("PRODUCT_NOT_FOUND");
 			}
@@ -227,9 +236,9 @@ export const removeCartItem = async (req: Request, res: Response) => {
 			return res.status(401).json({ message: "Unauthorized" });
 		}
 
-		const { product_id } = req.params;
-		if (!uuidRegex.test(product_id)) {
-			return res.status(400).json({ message: "Invalid product_id" });
+		const { item_id } = req.params;
+		if (!uuidRegex.test(item_id)) {
+			return res.status(400).json({ message: "Invalid item_id" });
 		}
 
 		const cart = await prisma.cart.findUnique({ where: { userId } });
@@ -238,7 +247,7 @@ export const removeCartItem = async (req: Request, res: Response) => {
 		}
 
 		await prisma.cartItem.deleteMany({
-			where: { cartId: cart.id, productId: product_id },
+			where: { cartId: cart.id, id: item_id },
 		});
 
 		const response = await buildCartResponse(userId);

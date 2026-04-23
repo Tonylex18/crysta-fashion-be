@@ -1,0 +1,451 @@
+import { OrderStatus, PaymentStatus, RefundStatus, UserRole } from "../../generated/prisma/client";
+import sendEmail from "../../utils/sendMail/nodeMailer";
+import { renderEmailTemplate } from "../../utils/sendMail/templates";
+import { prisma } from "../../utils/prisma";
+
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const LOW_STOCK_THRESHOLD = 5;
+
+let automationJobsStarted = false;
+const storefrontUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+const dashboardUrl = `${storefrontUrl.replace(/\/$/, "")}/dashboard`;
+
+const formatCurrency = (kobo: number) =>
+  new Intl.NumberFormat("en-NG", {
+    style: "currency",
+    currency: "NGN",
+    minimumFractionDigits: 2,
+  }).format((kobo || 0) / 100);
+
+const formatOrderStatusLabel = (status: OrderStatus | string) =>
+  String(status).replace(/_/g, " ").toLowerCase();
+
+const formatPaymentStatusLabel = (status: PaymentStatus | string) =>
+  String(status).replace(/_/g, " ").toLowerCase();
+
+export const subscribeEmailToNewsletter = async (payload: {
+  email: string;
+  userId?: string | null;
+  source?: string;
+}) => {
+  const existingSubscription = await prisma.newsletterSubscription.findUnique({
+    where: { email: payload.email },
+    select: { id: true, isActive: true },
+  });
+
+  const subscription = await prisma.newsletterSubscription.upsert({
+    where: { email: payload.email },
+    update: {
+      isActive: true,
+      userId: payload.userId ?? undefined,
+      source: payload.source ?? undefined,
+      subscribedAt: new Date(),
+    },
+    create: {
+      email: payload.email,
+      userId: payload.userId ?? undefined,
+      source: payload.source,
+      isActive: true,
+    },
+  });
+
+  if (!existingSubscription || !existingSubscription.isActive) {
+    const text = [
+      "Hello,",
+      "",
+      "You have been subscribed to Crysta updates.",
+      "You will receive new product drops, flash sales, promos, and order activity updates by email.",
+    ].join("\n");
+
+    const html = renderEmailTemplate({
+      preheader: "You are now subscribed to Crysta updates.",
+      eyebrow: "Newsletter",
+      title: "Welcome to Crysta updates",
+      summary: "You are now subscribed to professional product, promo, and order activity updates from Crysta.",
+      greeting: "Hello,",
+      highlights: [
+        "New product drops and arrivals",
+        "Flash sales and promo campaigns",
+        "Order updates from pending to delivered",
+      ],
+      action: {
+        label: "Start shopping",
+        url: storefrontUrl,
+      },
+    });
+
+    await sendEmail(subscription.email, "Welcome to Crysta updates", text, html);
+  }
+
+  return subscription;
+};
+
+export const sendOrderConfirmationEmail = async (order: any) => {
+  const email = order?.user?.email;
+  if (!email) return;
+
+  const items = Array.isArray(order.items)
+    ? order.items
+        .map((item: any) => {
+          const specs = [item.selectedSize ? `Size ${item.selectedSize}` : null, item.selectedColor ? `Color ${item.selectedColor}` : null]
+            .filter(Boolean)
+            .join(", ");
+          return `- ${item.name} x${item.quantity}${specs ? ` (${specs})` : ""}`;
+        })
+        .join("\n")
+    : "";
+
+  const subject = "Your order has been received";
+  const text = [
+    `Hello ${order.user.name || "Customer"},`,
+    "",
+    `Your order ${order.id} is now ${formatOrderStatusLabel(order.status)}.`,
+    `Total: ${formatCurrency(order.totals?.grandTotalKobo || 0)}`,
+    "",
+    "Items:",
+    items || "- No items recorded",
+    "",
+    "We will email you again as your order moves through processing, shipping, and delivery.",
+  ].join("\n");
+
+  const html = renderEmailTemplate({
+    preheader: `Order ${order.id} has been received.`,
+    eyebrow: "Order confirmation",
+    title: "Your order has been received",
+    summary: `Order ${order.id} is now ${formatOrderStatusLabel(order.status)}.`,
+    greeting: `Hello ${order.user.name || "Customer"},`,
+    metrics: [
+      { label: "Order", value: order.id.slice(-8).toUpperCase() },
+      { label: "Status", value: formatOrderStatusLabel(order.status) },
+      { label: "Total", value: formatCurrency(order.totals?.grandTotalKobo || 0) },
+    ],
+    paragraphs: [
+      "Your payment was recorded successfully and the fulfilment team can now prepare your items.",
+      "We will send fresh updates as the order moves into processing, shipping, and delivery.",
+    ],
+    highlights: items ? items.split("\n").map((line: string) => line.replace(/^- /, "")) : ["No items recorded"],
+    action: {
+      label: "View my account",
+      url: dashboardUrl,
+    },
+  });
+
+  await sendEmail(email, subject, text, html);
+};
+
+export const sendOrderStatusEmail = async (order: any, status: OrderStatus | string) => {
+  const email = order?.user?.email;
+  if (!email) return;
+
+  const subject = `Order update: ${formatOrderStatusLabel(status)}`;
+  const text = [
+    `Hello ${order.user?.name || "Customer"},`,
+    "",
+    `Your order ${order.id} status is now ${formatOrderStatusLabel(status)}.`,
+    `Payment status: ${formatPaymentStatusLabel(order.payment?.status || PaymentStatus.PENDING)}.`,
+    `Order total: ${formatCurrency(order.totals?.grandTotalKobo || 0)}`,
+    "",
+    "Thank you for shopping with Crysta.",
+  ].join("\n");
+
+  const html = renderEmailTemplate({
+    preheader: `Order ${order.id} is now ${formatOrderStatusLabel(status)}.`,
+    eyebrow: "Order update",
+    title: "Your order status changed",
+    summary: `Your order is now ${formatOrderStatusLabel(status)}.`,
+    greeting: `Hello ${order.user?.name || "Customer"},`,
+    metrics: [
+      { label: "Order", value: order.id.slice(-8).toUpperCase() },
+      { label: "Order status", value: formatOrderStatusLabel(status) },
+      { label: "Payment", value: formatPaymentStatusLabel(order.payment?.status || PaymentStatus.PENDING) },
+      { label: "Total", value: formatCurrency(order.totals?.grandTotalKobo || 0) },
+    ],
+    paragraphs: [
+      "This email confirms the latest fulfilment progress on your order.",
+    ],
+    action: {
+      label: "Track order activity",
+      url: dashboardUrl,
+    },
+  });
+
+  await sendEmail(email, subject, text, html);
+};
+
+export const sendPaymentStatusEmail = async (order: any, paymentStatus: PaymentStatus | string) => {
+  const email = order?.user?.email;
+  if (!email) return;
+
+  const subject = `Payment update: ${formatPaymentStatusLabel(paymentStatus)}`;
+  const text = [
+    `Hello ${order.user?.name || "Customer"},`,
+    "",
+    `The payment status for order ${order.id} is now ${formatPaymentStatusLabel(paymentStatus)}.`,
+    `Order status: ${formatOrderStatusLabel(order.status || OrderStatus.PENDING_FULFILLMENT)}.`,
+    "",
+    "If you have questions, reply to our support channels with your order reference.",
+  ].join("\n");
+
+  const html = renderEmailTemplate({
+    preheader: `Payment status for order ${order.id} is now ${formatPaymentStatusLabel(paymentStatus)}.`,
+    eyebrow: "Payment update",
+    title: "Your payment status changed",
+    summary: `The payment for your order is now ${formatPaymentStatusLabel(paymentStatus)}.`,
+    greeting: `Hello ${order.user?.name || "Customer"},`,
+    metrics: [
+      { label: "Order", value: order.id.slice(-8).toUpperCase() },
+      { label: "Payment", value: formatPaymentStatusLabel(paymentStatus) },
+      { label: "Order status", value: formatOrderStatusLabel(order.status || OrderStatus.PENDING_FULFILLMENT) },
+    ],
+    paragraphs: [
+      "Keep this update for your records. If you need help, contact support with your order reference.",
+    ],
+    action: {
+      label: "Open my dashboard",
+      url: dashboardUrl,
+    },
+  });
+
+  await sendEmail(email, subject, text, html);
+};
+
+export const sendContactAcknowledgementEmail = async (payload: {
+  email: string;
+  name: string;
+  subject: string;
+}) => {
+  const text = [
+    `Hello ${payload.name},`,
+    "",
+    `We have received your message about "${payload.subject}".`,
+    "Our team will review it and get back to you as soon as possible.",
+    "",
+    "Thanks for contacting Crysta.",
+  ].join("\n");
+
+  const html = renderEmailTemplate({
+    preheader: `We received your message about ${payload.subject}.`,
+    eyebrow: "Support",
+    title: "We received your message",
+    summary: "Our team has your message and will review it shortly.",
+    greeting: `Hello ${payload.name},`,
+    highlights: [`Subject: ${payload.subject}`],
+    paragraphs: [
+      "A support team member will review your message and respond as soon as possible.",
+      "You can reply to this email if you need to add more context.",
+    ],
+    action: {
+      label: "Visit the store",
+      url: storefrontUrl,
+    },
+  });
+
+  await sendEmail(payload.email, "We received your message", text, html);
+};
+
+export const notifyLowStockProducts = async (productIds: string[]) => {
+  if (productIds.length === 0) return [];
+
+  return prisma.product.findMany({
+    where: {
+      id: { in: productIds },
+      stock: { lte: LOW_STOCK_THRESHOLD },
+    },
+    select: {
+      id: true,
+      name: true,
+      stock: true,
+    },
+  });
+};
+
+export const sendDailyNewsletterDigest = async () => {
+  const now = new Date();
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+
+  const subscribers = await prisma.newsletterSubscription.findMany({
+    where: {
+      isActive: true,
+      OR: [{ lastDigestSentAt: null }, { lastDigestSentAt: { lt: startOfToday } }],
+    },
+    take: 250,
+  });
+
+  if (subscribers.length === 0) return;
+
+  const since = new Date(now.getTime() - 24 * ONE_HOUR_MS);
+  const [products, flashSales] = await Promise.all([
+    prisma.product.findMany({
+      where: {
+        isActive: true,
+        createdAt: { gte: since },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 8,
+      select: { name: true, createdAt: true, priceKobo: true },
+    }),
+    prisma.flashSale.findMany({
+      where: {
+        OR: [{ createdAt: { gte: since } }, { updatedAt: { gte: since } }],
+      },
+      orderBy: { startsAt: "desc" },
+      take: 5,
+      select: { title: true, discountPercentage: true, startsAt: true, endsAt: true, isEnabled: true },
+    }),
+  ]);
+
+  if (products.length === 0 && flashSales.length === 0) {
+    return;
+  }
+
+  const productLines = products.map(
+    (product) => `- ${product.name}${typeof product.priceKobo === "number" ? ` (${formatCurrency(product.priceKobo)})` : ""}`,
+  );
+  const saleLines = flashSales.map(
+    (sale) => `- ${sale.title}: ${sale.discountPercentage}% off${sale.isEnabled ? " (live)" : ""}`,
+  );
+
+  await Promise.all(
+    subscribers.map(async (subscriber) => {
+      const text = [
+        "Hello,",
+        "",
+        "Here is your Crysta daily update.",
+        "",
+        products.length > 0 ? "New products:" : null,
+        products.length > 0 ? productLines.join("\n") : null,
+        flashSales.length > 0 ? "" : null,
+        flashSales.length > 0 ? "Flash sales and promos:" : null,
+        flashSales.length > 0 ? saleLines.join("\n") : null,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const html = renderEmailTemplate({
+        preheader: "Today’s new products, flash sales, and promos from Crysta.",
+        eyebrow: "Daily digest",
+        title: "Your daily Crysta update",
+        summary: "Here is a curated look at new arrivals and current promo activity.",
+        highlights: [
+          ...productLines,
+          ...saleLines,
+        ],
+        metrics: [
+          { label: "New products", value: String(products.length) },
+          { label: "Promos", value: String(flashSales.length) },
+        ],
+        action: {
+          label: "Browse the store",
+          url: storefrontUrl,
+        },
+      });
+
+      await sendEmail(subscriber.email, "Your daily Crysta update", text, html);
+      await prisma.newsletterSubscription.update({
+        where: { id: subscriber.id },
+        data: { lastDigestSentAt: now },
+      });
+    }),
+  );
+};
+
+export const sendWeeklyAdminReports = async () => {
+  const admins = await prisma.user.findMany({
+    where: { role: UserRole.ADMIN },
+    include: { adminNotificationPreference: true },
+  });
+
+  if (admins.length === 0) return;
+
+  const now = new Date();
+  const since = new Date(now.getTime() - 7 * 24 * ONE_HOUR_MS);
+
+  const [orders, lowStockCount, newMessagesCount] = await Promise.all([
+    prisma.order.findMany({
+      where: { createdAt: { gte: since } },
+      include: { totals: true },
+    }),
+    prisma.product.count({ where: { stock: { lte: LOW_STOCK_THRESHOLD } } }),
+    prisma.contactMessage.count({ where: { createdAt: { gte: since } } }),
+  ]);
+
+  const deliveredCount = orders.filter((order) => order.status === OrderStatus.DELIVERED).length;
+  const processingCount = orders.filter((order) => order.status === OrderStatus.PROCESSING).length;
+  const cancelledCount = orders.filter((order) => order.status === OrderStatus.CANCELLED).length;
+  const revenueKobo = orders.reduce((sum, order) => sum + (order.totals?.grandTotalKobo || 0), 0);
+
+  await Promise.all(
+    admins.map(async (admin) => {
+      const preferences = admin.adminNotificationPreference;
+      const weeklyReportsEnabled = preferences?.weeklyReports ?? true;
+      const lastSentAt = preferences?.lastWeeklyReportSentAt;
+
+      if (!weeklyReportsEnabled) return;
+      if (lastSentAt && now.getTime() - new Date(lastSentAt).getTime() < 7 * 24 * ONE_HOUR_MS) return;
+
+      const text = [
+        `Hello ${admin.name || "Admin"},`,
+        "",
+        "Here is your Crysta weekly report.",
+        `Orders created: ${orders.length}`,
+        `Revenue: ${formatCurrency(revenueKobo)}`,
+        `Processing orders: ${processingCount}`,
+        `Delivered orders: ${deliveredCount}`,
+        `Cancelled orders: ${cancelledCount}`,
+        `Low stock products: ${lowStockCount}`,
+        `Customer messages received: ${newMessagesCount}`,
+      ].join("\n");
+
+      const html = renderEmailTemplate({
+        preheader: "Your weekly Crysta sales report is ready.",
+        eyebrow: "Admin report",
+        title: "Weekly Crysta sales report",
+        summary: "A weekly summary of store performance, stock pressure, and customer activity.",
+        greeting: `Hello ${admin.name || "Admin"},`,
+        metrics: [
+          { label: "Orders", value: String(orders.length) },
+          { label: "Revenue", value: formatCurrency(revenueKobo) },
+          { label: "Processing", value: String(processingCount) },
+          { label: "Delivered", value: String(deliveredCount) },
+        ],
+        highlights: [
+          `Cancelled orders: ${cancelledCount}`,
+          `Low stock products: ${lowStockCount}`,
+          `Customer messages: ${newMessagesCount}`,
+        ],
+        footerNote: "This automated report reflects activity recorded over the last seven days.",
+      });
+
+      await sendEmail(admin.email, "Weekly Crysta sales report", text, html);
+
+      await prisma.adminNotificationPreference.upsert({
+        where: { userId: admin.id },
+        update: { lastWeeklyReportSentAt: now },
+        create: {
+          userId: admin.id,
+          lastWeeklyReportSentAt: now,
+        },
+      });
+    }),
+  );
+};
+
+export const startAutomationJobs = () => {
+  if (automationJobsStarted) return;
+  automationJobsStarted = true;
+
+  const runJobs = async () => {
+    try {
+      await sendDailyNewsletterDigest();
+      await sendWeeklyAdminReports();
+    } catch (error) {
+      console.error("Automation jobs failed:", error);
+    }
+  };
+
+  void runJobs();
+  setInterval(() => {
+    void runJobs();
+  }, ONE_HOUR_MS);
+};

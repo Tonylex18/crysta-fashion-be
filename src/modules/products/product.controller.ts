@@ -1,8 +1,10 @@
 import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
 import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
+import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const LOW_STOCK_THRESHOLD = 5;
 
 const slugify = (value: string) =>
   value
@@ -14,8 +16,26 @@ const slugify = (value: string) =>
 
 const computeStockStatus = (stock: number) => {
   if (stock === 0) return "out_of_stock";
-  if (stock <= 5) return "low_stock";
+  if (stock <= LOW_STOCK_THRESHOLD) return "low_stock";
   return "in_stock";
+};
+
+const notifyLowStockTransition = async (product: { id: string; name: string; stock: number }, previousStock?: number) => {
+  const crossedIntoLowStock =
+    product.stock <= LOW_STOCK_THRESHOLD &&
+    (previousStock === undefined || previousStock > LOW_STOCK_THRESHOLD);
+
+  if (!crossedIntoLowStock) {
+    return;
+  }
+
+  await createAdminNotificationsForChannel("lowStockAlerts", {
+    type: "low_stock",
+    title: "Low stock alert",
+    message: `${product.name} is low in stock (${product.stock} left).`,
+    link: "/products",
+    metadata: { productId: product.id, stock: product.stock },
+  });
 };
 
 const mapCategory = (category: any) =>
@@ -265,6 +285,8 @@ export const addProduct = async (req: Request, res: Response) => {
         category: true,
       },
     });
+
+    await notifyLowStockTransition(product);
 
     return res.status(201).json({
       success: true,
@@ -581,6 +603,8 @@ export const updateProduct = async (req: Request, res: Response) => {
       include: { category: true },
     });
 
+    await notifyLowStockTransition(product, currentProduct.stock);
+
     return res.status(200).json({
       success: true,
       message: "Product updated successfully",
@@ -761,6 +785,8 @@ export const updateStock = async (req: Request, res: Response) => {
       where: { id },
       data: { stock: newStock },
     });
+
+    await notifyLowStockTransition(updated, product.stock);
 
     return res.status(200).json({
       success: true,

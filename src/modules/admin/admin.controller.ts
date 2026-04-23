@@ -5,6 +5,7 @@ import { generateOtp } from "../../utils/otpGenerate/otp.generate";
 import { hashPassword } from "../../utils/password.util.spec";
 import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
+import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import jwt from "jsonwebtoken";
 import { prisma } from "../../utils/prisma";
 
@@ -162,7 +163,16 @@ export const AdminSignUP = async (req: Request, res: Response) => {
 
     const subject = "Email Verification OTP";
     const text = `Your OTP for email verification is: ${otp}`;
-    await sendEmail(email, subject, text);
+    const html = renderOtpEmailTemplate({
+      title: "Verify your admin email",
+      summary: "Use this verification code to confirm your admin account before accessing the Crysta dashboard.",
+      otp,
+      action: {
+        label: "Open admin panel",
+        url: process.env.FRONTEND_URL || "http://localhost:5173",
+      },
+    });
+    await sendEmail(email, subject, text, html);
 
     return res.status(201).json({
       success: true,
@@ -260,7 +270,16 @@ export const requestNewOTP = async (req: Request, res: Response) => {
 
     const subject = "New OTP for Email Verification";
     const text = `Your new OTP for email verification is: ${newOtp}`;
-    await sendEmail(user.email, subject, text);
+    const html = renderOtpEmailTemplate({
+      title: "Your new admin verification code",
+      summary: "A fresh verification code was requested for your Crysta admin account.",
+      otp: newOtp,
+      action: {
+        label: "Continue verification",
+        url: process.env.FRONTEND_URL || "http://localhost:5173",
+      },
+    });
+    await sendEmail(user.email, subject, text, html);
 
     return res.status(200).json({
       success: true,

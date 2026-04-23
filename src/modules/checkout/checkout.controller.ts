@@ -22,6 +22,8 @@ type CheckoutItemSnapshot = {
 	weight_grams: number;
 	is_fragile: boolean;
 	is_oversize: boolean;
+	selected_size?: string;
+	selected_color?: string;
 	quantity: number;
 };
 
@@ -80,6 +82,8 @@ const buildCartSnapshot = async (userId: string) => {
 			weight_grams: product.weightGrams || 0,
 			is_fragile: Boolean(product.isFragile),
 			is_oversize: Boolean(product.isOversize),
+			selected_size: item.selectedSize ?? undefined,
+			selected_color: item.selectedColor ?? undefined,
 			quantity: item.quantity,
 		});
 	}
@@ -187,6 +191,8 @@ export const startCheckout = async (req: Request, res: Response) => {
 						weightGrams: item.weight_grams,
 						isFragile: item.is_fragile,
 						isOversize: item.is_oversize,
+						selectedSize: item.selected_size,
+						selectedColor: item.selected_color,
 						quantity: item.quantity,
 					})),
 				},
@@ -285,6 +291,8 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 						weightGrams: item.weight_grams,
 						isFragile: item.is_fragile,
 						isOversize: item.is_oversize,
+						selectedSize: item.selected_size,
+						selectedColor: item.selected_color,
 						quantity: item.quantity,
 					})),
 				},

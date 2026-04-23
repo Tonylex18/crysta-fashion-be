@@ -8,6 +8,8 @@ import sendEmail from "../../utils/sendMail/nodeMailer";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
 import { prisma } from "../../utils/prisma";
 import type { Prisma } from "../../generated/prisma/client";
+import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
+import { subscribeEmailToNewsletter } from "../notifications/automation.service";
 
 const normalizeDeliveryField = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -232,6 +234,12 @@ export const UserSignUP = async (req: Request, res: Response) => {
       },
     });
 
+    await subscribeEmailToNewsletter({
+      email: newUser.email,
+      userId: newUser.id,
+      source: "account_signup",
+    });
+
     const jwtSecret = process.env.JWT_SECRET;
     if (!jwtSecret) {
       throw new Error("JWT secret is not set in environment variables");
@@ -254,7 +262,16 @@ export const UserSignUP = async (req: Request, res: Response) => {
 
     const subject = "Email Verification OTP";
     const text = `Your OTP for email verification is: ${otp}`;
-    await sendEmail(email, subject, text);
+    const html = renderOtpEmailTemplate({
+      title: "Verify your email",
+      summary: "Use this one-time code to confirm your account and continue setting up your Crysta profile.",
+      otp,
+      action: {
+        label: "Open Crysta",
+        url: process.env.FRONTEND_URL || "http://localhost:5173",
+      },
+    });
+    await sendEmail(email, subject, text, html);
 
     const { password: _password, passwordHash: _passwordHash, ...safeUser } = newUser;
 
@@ -359,8 +376,17 @@ export const requestNewOTP = async (req: Request, res: Response) => {
 
     const subject = "New OTP for Email Verification";
     const text = `Your new OTP for email verification is: ${newOtp}`;
+    const html = renderOtpEmailTemplate({
+      title: "Your new verification code",
+      summary: "A fresh verification code was requested for your Crysta account.",
+      otp: newOtp,
+      action: {
+        label: "Continue verification",
+        url: process.env.FRONTEND_URL || "http://localhost:5173",
+      },
+    });
 
-    await sendEmail(user.email, subject, text);
+    await sendEmail(user.email, subject, text, html);
 
     return res.status(200).json({
       success: true,

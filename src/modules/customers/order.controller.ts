@@ -3,8 +3,27 @@ import { prisma } from "../../utils/prisma";
 import { Role } from "../../shared/enums/user-role.enum";
 import { OrderStatus, PaymentStatus, RefundStatus } from "../../generated/prisma/client";
 import { reconcileRefundStatus, refundViaPaystack } from "../payments/refund.service";
+import { sendOrderStatusEmail, sendPaymentStatusEmail } from "../notifications/automation.service";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const orderInclude = {
+	items: {
+		include: {
+			product: {
+				select: {
+					imageUrl: true,
+					images: true,
+				},
+			},
+		},
+	},
+	address: true,
+	totals: true,
+	payment: true,
+	user: true,
+	refunds: true,
+} as const;
 
 const normalizeOrderStatus = (status?: string) => {
 	switch (status) {
@@ -60,17 +79,21 @@ const mapOrder = (order: any) => {
 		status: order.status.toLowerCase(),
 		createdAt: order.createdAt,
 		updatedAt: order.updatedAt,
-		items: (order.items || []).map((item: any) => ({
-			_id: item.id,
-			id: item.id,
-			product_id: item.productId,
-			name: item.name,
-			price_kobo: item.priceKobo,
-			weight_grams: item.weightGrams,
-			is_fragile: item.isFragile,
-			is_oversize: item.isOversize,
-			quantity: item.quantity,
-		})),
+			items: (order.items || []).map((item: any) => ({
+				_id: item.id,
+				id: item.id,
+				product_id: item.productId,
+				name: item.name,
+				price_kobo: item.priceKobo,
+				weight_grams: item.weightGrams,
+				is_fragile: item.isFragile,
+				is_oversize: item.isOversize,
+				image_url: item.product?.imageUrl ?? undefined,
+				images: item.product?.images ?? [],
+				selected_size: item.selectedSize ?? undefined,
+				selected_color: item.selectedColor ?? undefined,
+				quantity: item.quantity,
+			})),
 		address: order.address
 			? {
 				state: order.address.state,
@@ -144,7 +167,7 @@ export const getOrderById = async (req: Request, res: Response) => {
 
 		const order = await prisma.order.findFirst({
 			where: role === Role.ADMIN ? { id } : { id, userId },
-			include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+			include: orderInclude,
 		});
 
 		if (!order) {
@@ -155,7 +178,7 @@ export const getOrderById = async (req: Request, res: Response) => {
 		if (wasUpdated) {
 			const refreshedOrder = await prisma.order.findFirst({
 				where: role === Role.ADMIN ? { id } : { id, userId },
-				include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+				include: orderInclude,
 			});
 
 			if (refreshedOrder) {
@@ -186,7 +209,7 @@ export const getOrderByReference = async (req: Request, res: Response) => {
 			where: role === Role.ADMIN
 				? { payment: { reference } }
 				: { userId, payment: { reference } },
-			include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+			include: orderInclude,
 		});
 
 		if (!order) {
@@ -199,7 +222,7 @@ export const getOrderByReference = async (req: Request, res: Response) => {
 				where: role === Role.ADMIN
 					? { payment: { reference } }
 					: { userId, payment: { reference } },
-				include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+				include: orderInclude,
 			});
 
 			if (refreshedOrder) {
@@ -224,7 +247,7 @@ export const listOrders = async (req: Request, res: Response) => {
 		const orders = await prisma.order.findMany({
 			where: role === Role.ADMIN ? {} : { userId },
 			orderBy: { createdAt: "desc" },
-			include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+			include: orderInclude,
 		});
 
 		const syncResults = await Promise.all(orders.map((order: any) => syncOrderRefundIfNeeded(order)));
@@ -232,7 +255,7 @@ export const listOrders = async (req: Request, res: Response) => {
 			const refreshedOrders = await prisma.order.findMany({
 				where: role === Role.ADMIN ? {} : { userId },
 				orderBy: { createdAt: "desc" },
-				include: { items: true, address: true, totals: true, payment: true, user: true, refunds: true },
+				include: orderInclude,
 			});
 
 			return res.status(200).json({ orders: refreshedOrders.map(mapOrder) });
@@ -287,11 +310,23 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Invalid status value" });
 		}
 
+		const existingOrder = await prisma.order.findUnique({
+			where: { id },
+			include: orderInclude,
+		});
+		if (!existingOrder) {
+			return res.status(404).json({ message: "Order not found" });
+		}
+
 		const order = await prisma.order.update({
 			where: { id },
 			data: { status: parsed },
-			include: { items: true, address: true, totals: true, payment: true, user: true },
+			include: orderInclude,
 		});
+
+		if (existingOrder.status !== parsed) {
+			await sendOrderStatusEmail(order, parsed);
+		}
 
 		return res.status(200).json(mapOrder(order));
 	} catch (error: any) {
@@ -321,11 +356,23 @@ export const updatePaymentStatus = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Invalid payment status value" });
 		}
 
+		const existingOrder = await prisma.order.findUnique({
+			where: { id },
+			include: orderInclude,
+		});
+		if (!existingOrder) {
+			return res.status(404).json({ message: "Order not found" });
+		}
+
 		const order = await prisma.order.update({
 			where: { id },
 			data: { payment: { update: { status: parsed } } },
-			include: { items: true, address: true, totals: true, payment: true, user: true },
+			include: orderInclude,
 		});
+
+		if (existingOrder.payment?.status !== parsed) {
+			await sendPaymentStatusEmail(order, parsed);
+		}
 
 		return res.status(200).json(mapOrder(order));
 	} catch (error: any) {
@@ -357,8 +404,10 @@ export const cancelOrder = async (req: Request, res: Response) => {
 		const updated = await prisma.order.update({
 			where: { id },
 			data: { status: OrderStatus.CANCELLED },
-			include: { payment: true, totals: true, items: true, address: true, user: true },
+			include: orderInclude,
 		});
+
+		await sendOrderStatusEmail(updated, OrderStatus.CANCELLED);
 
 		if (updated.payment?.status === PaymentStatus.SUCCESS) {
 			try {

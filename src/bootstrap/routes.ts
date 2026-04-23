@@ -15,6 +15,8 @@ import shippingRoutes from "../modules/shipping/shipping.routes";
 import locationsRoutes from "../modules/locations/locations.routes";
 import reviewRoutes from "../modules/reviews/review.routes";
 import flashSaleRoutes from "../modules/flash-sales/flash-sale.routes";
+import contactRoutes from "../modules/contact/contact.routes";
+import newsletterRoutes from "../modules/newsletter/newsletter.routes";
 
 const handleRoutes = (app: Application) => {
 	// health check
@@ -42,6 +44,8 @@ const handleRoutes = (app: Application) => {
 	app.use("/api/wishlist", wishlistRoutes)
 	app.use("/api/reviews", reviewRoutes)
 	app.use("/api/flash-sales", flashSaleRoutes)
+	app.use("/api/contact", contactRoutes)
+	app.use("/api/newsletter", newsletterRoutes)
 	// admin routes
 	app.use("/api/admin", adminRoutes)
 

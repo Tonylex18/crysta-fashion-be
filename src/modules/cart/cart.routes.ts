@@ -6,8 +6,8 @@ const CartRoutes = express.Router();
 
 CartRoutes.get("/", authenticate, getCart);
 CartRoutes.post("/items", authenticate, addCartItem);
-CartRoutes.put("/items/:product_id", authenticate, updateCartItem);
-CartRoutes.delete("/items/:product_id", authenticate, removeCartItem);
+CartRoutes.put("/items/:item_id", authenticate, updateCartItem);
+CartRoutes.delete("/items/:item_id", authenticate, removeCartItem);
 CartRoutes.delete("/", authenticate, clearCart);
 
 export default CartRoutes;

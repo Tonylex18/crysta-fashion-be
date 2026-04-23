@@ -49,6 +49,12 @@ enum PaymentProvider {
   PAYSTACK
 }
 
+enum ContactMessageStatus {
+  NEW
+  READ
+  CLOSED
+}
+
 model User {
   id               String          @id @default(uuid())
   email            String          @unique
@@ -71,6 +77,10 @@ model User {
   payments         Payment[]
   wishlistItems    WishlistItem[]
   reviews          Review[]
+  newsletterSubscription NewsletterSubscription?
+  adminNotificationPreference AdminNotificationPreference?
+  adminNotifications AdminNotification[]
+  contactMessages   ContactMessage[]
 
   @@index([email])
 }
@@ -219,11 +229,14 @@ model CartItem {
   cartId    String
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   productId String
+  selectedSize  String?
+  selectedColor String?
   quantity  Int
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([cartId, productId])
+  @@index([cartId, productId])
+  @@index([cartId, productId, selectedSize, selectedColor])
   @@index([productId])
 }
 
@@ -263,6 +276,8 @@ model CheckoutItem {
   weightGrams Int
   isFragile  Boolean  @default(false)
   isOversize Boolean  @default(false)
+  selectedSize  String?
+  selectedColor String?
   quantity   Int
 
   @@index([checkoutId])
@@ -321,6 +336,8 @@ model OrderItem {
   weightGrams Int
   isFragile  Boolean  @default(false)
   isOversize Boolean  @default(false)
+  selectedSize  String?
+  selectedColor String?
   quantity   Int
 
   @@index([orderId])
@@ -456,4 +473,66 @@ model Review {
   @@index([productId])
   @@index([userId])
   @@index([orderId])
+}
+
+model NewsletterSubscription {
+  id               String   @id @default(uuid())
+  email            String   @unique
+  user             User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId           String?  @unique
+  isActive         Boolean  @default(true)
+  source           String?
+  subscribedAt     DateTime @default(now())
+  lastDigestSentAt DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([isActive])
+}
+
+model ContactMessage {
+  id         String               @id @default(uuid())
+  name       String
+  email      String
+  subject    String
+  message    String
+  status     ContactMessageStatus @default(NEW)
+  user       User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  userId     String?
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+
+  @@index([status, createdAt])
+  @@index([email])
+  @@index([userId])
+}
+
+model AdminNotificationPreference {
+  id                   String   @id @default(uuid())
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId               String   @unique
+  newOrders            Boolean  @default(true)
+  lowStockAlerts       Boolean  @default(true)
+  customerMessages     Boolean  @default(true)
+  weeklyReports        Boolean  @default(true)
+  lastWeeklyReportSentAt DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+}
+
+model AdminNotification {
+  id        String   @id @default(uuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  type      String
+  title     String
+  message   String
+  link      String?
+  metadata  Json?
+  isRead    Boolean  @default(false)
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@index([type, createdAt])
 }

@@ -4,6 +4,8 @@ import { prisma } from "../../utils/prisma";
 import { paystackService } from "./paystack.service";
 import logger from "../../utils/logging";
 import { OrderStatus, PaymentProvider, PaymentStatus, CheckoutStatus, RefundStatus } from "../../generated/prisma/client";
+import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
+import { notifyLowStockProducts, sendOrderConfirmationEmail } from "../notifications/automation.service";
 
 const verifyPaystackSignature = (rawBody: Buffer, signature: string | string[] | undefined) => {
 	if (!signature) {
@@ -50,7 +52,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 
 			if (existingOrder) {
 				logger.general.info(`txn.idempotent existing order ${reference}`);
-				return existingOrder;
+				return { order: existingOrder, wasCreated: false };
 			}
 
 			if (!checkout.shippingAddress) {
@@ -128,6 +130,8 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 							weightGrams: item.weightGrams,
 							isFragile: item.isFragile,
 							isOversize: item.isOversize,
+							selectedSize: item.selectedSize,
+							selectedColor: item.selectedColor,
 							quantity: item.quantity,
 						})),
 					},
@@ -158,7 +162,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 						},
 					},
 				},
-				include: { items: true, address: true, totals: true, payment: true },
+				include: { items: true, address: true, totals: true, payment: true, user: true },
 			});
 
 			await tx.payment.update({
@@ -177,19 +181,50 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 			});
 
 			logger.general.info(`txn.commit finalizeOrder ${reference}`);
-			return order;
+			return { order, wasCreated: true };
 		});
 	};
 
 	for (let attempt = 1; attempt <= 3; attempt += 1) {
 		try {
-			return await execute();
+			const result = await execute();
+
+			if (result.wasCreated) {
+				await sendOrderConfirmationEmail(result.order);
+				await createAdminNotificationsForChannel("newOrders", {
+					type: "new_order",
+					title: "New order received",
+					message: `Order ${result.order.id.slice(-8).toUpperCase()} has been placed successfully.`,
+					link: "/orders",
+					metadata: { orderId: result.order.id, reference },
+				});
+
+				const lowStockProducts = await notifyLowStockProducts(
+					(result.order.items || [])
+						.map((item: any) => item.productId)
+						.filter(Boolean),
+				);
+
+				await Promise.all(
+					lowStockProducts.map((product) =>
+						createAdminNotificationsForChannel("lowStockAlerts", {
+							type: "low_stock",
+							title: "Low stock alert",
+							message: `${product.name} is low in stock (${product.stock} left).`,
+							link: "/products",
+							metadata: { productId: product.id, stock: product.stock },
+						}),
+					),
+				);
+			}
+
+			return result.order;
 		} catch (error: any) {
 			if (error?.code === "P2002") {
 				logger.general.info(`txn.duplicate finalizeOrder ${reference}`);
 				return await prisma.order.findFirst({
 					where: { payment: { reference } },
-					include: { items: true, address: true, totals: true, payment: true },
+					include: { items: true, address: true, totals: true, payment: true, user: true },
 				});
 			}
 			if (isRetryableError(error) && attempt < 3) {
