@@ -2,11 +2,11 @@ import { Request, Response } from "express";
 import validator from "validator";
 import { generateOtp } from "../../utils/otpGenerate/otp.generate";
 import { hashPassword } from "../../utils/password.util.spec";
-import jwt from "jsonwebtoken";
 import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
 import { prisma } from "../../utils/prisma";
+import { clearSession, issueSession, refreshSession, revokeSessions } from "../../utils/auth-session";
 import type { Prisma } from "../../generated/prisma/client";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { subscribeEmailToNewsletter } from "../notifications/automation.service";
@@ -147,31 +147,14 @@ export const UserLogin = async (req: Request, res: Response) => {
       });
     }
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
+    const session = issueSession(res, user, "user");
 
-    const tokenPayload = {
-      id: user.id,
-      role: (user.role as Role) || Role.USER,
-      email: user.email,
-    };
+    const { password: _password, passwordHash: _passwordHash, otp, otpExpiration, tokenVersion, ...safeUser } = user;
 
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    const tokenOptions = {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-    };
-
-    const { password: _password, passwordHash: _passwordHash, otp, otpExpiration, ...safeUser } = user;
-
-    return res.status(200).cookie("accessToken", accessToken, tokenOptions).json({
+    return res.status(200).json({
       success: true,
       message: "Login successful",
-      accessToken,
+      ...session,
       user: safeUser,
     });
   } catch (error: any) {
@@ -240,25 +223,7 @@ export const UserSignUP = async (req: Request, res: Response) => {
       source: "account_signup",
     });
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    const tokenPayload = {
-      id: newUser.id,
-      role: (newUser.role as Role) || Role.USER,
-      email: newUser.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    res.cookie("accessToken", accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    const session = issueSession(res, newUser, "user");
 
     const subject = "Email Verification OTP";
     const text = `Your OTP for email verification is: ${otp}`;
@@ -281,7 +246,7 @@ export const UserSignUP = async (req: Request, res: Response) => {
       success: true,
       message: "Registration successful. Please verify your email with the OTP sent to your email.",
       otp,
-      accessToken,
+      ...session,
       user: safeUser,
     });
     
@@ -587,12 +552,17 @@ export const updateUserPassword = async (req: Request, res: Response) => {
       data: {
         password: hashedPassword,
         passwordHash: hashedPassword,
+        tokenVersion: { increment: 1 },
       },
     });
+
+    // Bumping tokenVersion signs out every other device; re-issue a session for this one.
+    const session = issueSession(res, { ...user, tokenVersion: user.tokenVersion + 1 }, "user");
 
     return res.status(200).json({
       success: true,
       message: "Password updated successfully",
+      ...session,
     });
   } catch (error: any) {
     console.error("Update password error:", error);
@@ -604,70 +574,20 @@ export const updateUserPassword = async (req: Request, res: Response) => {
   }
 };
 
-// Refresh token
-export const refreshToken = async (req: Request, res: Response) => {
+// Refresh token: exchanges a valid refresh token (cookie or body) for a new token pair
+export const refreshToken = refreshSession("user");
+
+// Sign out: revokes every refresh token for this user and clears the cookie
+export const userSignout = async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers["authorization"];
-    const token = authHeader && authHeader.split(" ")[1];
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        message: "No token provided",
-      });
+    if (req.user?.id) {
+      await revokeSessions(req.user.id);
     }
-
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    let decoded: any;
-    try {
-      decoded = jwt.verify(token, jwtSecret, { ignoreExpiration: true });
-    } catch (_error) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid token",
-      });
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.id },
-    });
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
-    }
-
-    const tokenPayload = {
-      id: user.id,
-      role: (user.role as Role) || Role.USER,
-      email: user.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    return res.status(200).json({
-      success: true,
-      accessToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        created_at: user.createdAt,
-      },
-    });
+    clearSession(res, "user");
+    return res.status(200).json({ success: true, message: "Signed out successfully" });
   } catch (error: any) {
-    console.error("Refresh token error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "An error occurred refreshing token",
-      error: error.message,
-    });
+    console.error("Signout error:", error?.message);
+    return res.status(500).json({ success: false, message: "An error occurred while signing out" });
   }
 };
 
@@ -1005,6 +925,7 @@ export const userController = {
   getUserProfile,
   updateUserPassword,
   refreshToken,
+  userSignout,
   addDeliveryInformation,
   getDeliveryInformation,
   updateDeliveryInformation,

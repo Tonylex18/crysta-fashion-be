@@ -24,6 +24,7 @@ const envSchema = z.object({
 		.optional(),
 	MONGODB_URI: z.string().optional(),
 	JWT_SECRET: z.string().optional(),
+	JWT_REFRESH_SECRET: z.string().optional(),
 	FRONTEND_URL: z
 		.string()
 		.refine((val) => {

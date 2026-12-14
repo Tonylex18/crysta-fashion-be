@@ -6,11 +6,11 @@ import { hashPassword } from "../../utils/password.util.spec";
 import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
-import jwt from "jsonwebtoken";
 import { prisma } from "../../utils/prisma";
+import { clearSession, issueSession, refreshSession, revokeSessions } from "../../utils/auth-session";
 
 const sanitizeUser = (user: any) => {
-  const { password, passwordHash, otp, otpExpiration, ...safe } = user;
+  const { password, passwordHash, otp, otpExpiration, tokenVersion, ...safe } = user;
   return safe;
 };
 
@@ -56,29 +56,12 @@ export const AdminLogin = async (req: Request, res: Response) => {
       });
     }
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
+    const session = issueSession(res, user, "admin");
 
-    const tokenPayload = {
-      id: user.id,
-      role: user.role,
-      email: user.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    const tokenOptions = {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-    };
-
-    return res.status(200).cookie("accessToken", accessToken, tokenOptions).json({
+    return res.status(200).json({
       success: true,
       message: "Login successful",
-      accessToken,
+      ...session,
       user: sanitizeUser(user),
     });
   } catch (error: any) {
@@ -277,70 +260,8 @@ export const requestNewOTP = async (req: Request, res: Response) => {
   }
 };
 
-// Refresh token
-export const refreshToken = async (req: Request, res: Response) => {
-  try {
-    const authHeader = req.headers["authorization"];
-    const token = authHeader && authHeader.split(" ")[1];
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        message: "No token provided",
-      });
-    }
-
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    let decoded: any;
-    try {
-      decoded = jwt.verify(token, jwtSecret, { ignoreExpiration: true });
-    } catch (_error) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid token",
-      });
-    }
-
-    const user = await prisma.user.findUnique({ where: { id: decoded.id } });
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
-    }
-
-    const tokenPayload = {
-      id: user.id,
-      role: user.role,
-      email: user.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    res.status(200).json({
-      success: true,
-      accessToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        created_at: user.createdAt,
-      },
-    });
-  } catch (error: any) {
-    console.error("Refresh token error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "An error occurred refreshing token",
-      error: error.message,
-    });
-  }
-};
+// Refresh token: exchanges a valid admin refresh token (cookie or body) for a new token pair
+export const refreshToken = refreshSession("admin");
 
 // Admin signout
 export const adminSignout = async (req: Request, res: Response) => {
@@ -352,13 +273,8 @@ export const adminSignout = async (req: Request, res: Response) => {
       });
     }
 
-    res.cookie("accessToken", "", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-      expires: new Date(0),
-      path: "/",
-    });
+    await revokeSessions(req.user.id);
+    clearSession(res, "admin");
 
     return res.status(200).json({
       success: true,
