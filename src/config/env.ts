@@ -36,6 +36,18 @@ const envSchema = z.object({
 			}
 		}, "Invalid URL format")
 		.optional(),
+	ADMIN_URL: z
+		.string()
+		.refine((val) => {
+			try {
+				new URL(val);
+				return true;
+			} catch {
+				return false;
+			}
+		}, "Invalid URL format")
+		.optional(),
+	CORS_EXTRA_ORIGINS: z.string().optional(),
 	PAYSTACK_SECRET_KEY: z.string().optional(),
 	PAYSTACK_BASE_URL: z.string().optional(),
 });
