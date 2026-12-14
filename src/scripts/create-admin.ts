@@ -12,7 +12,7 @@ import "dotenv/config";
 import readline from "readline";
 import validator from "validator";
 import { prisma } from "../utils/prisma";
-import { hashPassword } from "../utils/password.util.spec";
+import { hashPassword } from "../utils/password.util";
 import { Role } from "../shared/enums/user-role.enum";
 
 const getArg = (flag: string) => {

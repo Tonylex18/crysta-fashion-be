@@ -11,7 +11,7 @@ const hashPassword = (password: string) => {
 };
 
 const checkPassword = (plainTextPassword: string, hashedPassword: string) => {
-	if (!hashPassword || plainTextPassword) {
+	if (!plainTextPassword || !hashedPassword) {
 		return false;
 	}
 

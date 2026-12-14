@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import validator from "validator";
 import { generateOtp } from "../../utils/otpGenerate/otp.generate";
-import { hashPassword } from "../../utils/password.util.spec";
+import { hashPassword } from "../../utils/password.util";
 import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
