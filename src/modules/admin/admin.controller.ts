@@ -141,26 +141,9 @@ export const AdminSignUP = async (req: Request, res: Response) => {
       },
     });
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    const tokenPayload = {
-      id: newUser.id,
-      role: newUser.role,
-      email: newUser.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    res.cookie("accessToken", accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
+    // The caller is an existing admin creating someone else's account: no session
+    // is issued for the new admin here (that would also overwrite the caller's cookie).
+    // The new admin verifies their email with the OTP, then signs in normally.
     const subject = "Email Verification OTP";
     const text = `Your OTP for email verification is: ${otp}`;
     const html = renderOtpEmailTemplate({
@@ -177,16 +160,14 @@ export const AdminSignUP = async (req: Request, res: Response) => {
     return res.status(201).json({
       success: true,
       message:
-        "Registration successful. Please verify your email with the OTP sent to your email.",
-      otp,
-      accessToken,
+        "Admin created. They must verify their email with the OTP sent to them before signing in.",
       user: sanitizeUser(newUser),
     });
   } catch (error: any) {
-    console.error("Admin signup error:", error);
+    console.error("Admin signup error:", error?.message);
     return res.status(500).json({
+      success: false,
       message: "Server error",
-      error,
     });
   }
 };

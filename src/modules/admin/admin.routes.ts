@@ -1,6 +1,8 @@
 import express from "express"
 import { adminController } from "./admin.controller"
 import { authenticate } from "../../shared/middleware/authenticate";
+import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
+import { Role } from "../../shared/enums/user-role.enum";
 import {
   getAdminProfile,
   getNotificationPreferences,
@@ -12,7 +14,8 @@ import {
 
 const adminRoutes = express.Router()
 
-adminRoutes.post('/admin-signup', adminController.AdminSignUP)
+// Only an authenticated ADMIN can create another admin. Bootstrap the first admin with `npm run create-admin`.
+adminRoutes.post('/admin-signup', authenticate, authorizeRoles([Role.ADMIN]), adminController.AdminSignUP)
 adminRoutes.post('/admin-login', adminController.AdminLogin)
 adminRoutes.post('/verify-admin-mail', adminController.verifyEmail)
 adminRoutes.post('/request-new-otp', adminController.requestNewOTP)
