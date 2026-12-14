@@ -1,14 +1,16 @@
 import express from "express";
 import { userController } from "./customer.controller";
 import { authenticate } from "../../shared/middleware/authenticate";
+import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
+import { Role } from "../../shared/enums/user-role.enum";
 
 const userRoutes = express.Router();
 
 userRoutes.post('/sign-up', userController.UserSignUP)
 userRoutes.post('/verify-user-mail', userController.verifyEmail)
 userRoutes.post('/request-new-otp', userController.requestNewOTP)
-userRoutes.get('/get-all-users', userController.getAllUsers)
-userRoutes.get('/get-a-user/:id', userController.getaUser)
+userRoutes.get('/get-all-users', authenticate, authorizeRoles([Role.ADMIN]), userController.getAllUsers)
+userRoutes.get('/get-a-user/:id', authenticate, authorizeRoles([Role.ADMIN]), userController.getaUser)
 userRoutes.post('/login', userController.UserLogin)
 userRoutes.get('/profile', authenticate, userController.getUserProfile)
 userRoutes.put('/update-password', authenticate, userController.updateUserPassword)

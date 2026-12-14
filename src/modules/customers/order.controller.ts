@@ -21,7 +21,7 @@ const orderInclude = {
 	address: true,
 	totals: true,
 	payment: true,
-	user: true,
+	user: { select: { id: true, name: true, email: true } },
 	refunds: true,
 } as const;
 
@@ -394,7 +394,7 @@ export const cancelOrder = async (req: Request, res: Response) => {
 
 		const order = await prisma.order.findFirst({
 			where: { id },
-			include: { payment: true, totals: true, items: true, address: true, user: true },
+			include: { payment: true, totals: true, items: true, address: true, user: { select: { id: true, name: true, email: true } } },
 		});
 
 		if (!order) {

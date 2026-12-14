@@ -162,7 +162,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 						},
 					},
 				},
-				include: { items: true, address: true, totals: true, payment: true, user: true },
+				include: { items: true, address: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
 			});
 
 			await tx.payment.update({
@@ -224,7 +224,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 				logger.general.info(`txn.duplicate finalizeOrder ${reference}`);
 				return await prisma.order.findFirst({
 					where: { payment: { reference } },
-					include: { items: true, address: true, totals: true, payment: true, user: true },
+					include: { items: true, address: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
 				});
 			}
 			if (isRetryableError(error) && attempt < 3) {
