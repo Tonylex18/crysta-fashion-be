@@ -1,7 +1,27 @@
-/node_modules
-/html
-/coverage
-/logs
-/dist
-/src/generated/prisma
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+html/
+coverage/
+src/generated/prisma/
+
+# Environment / secrets (keep the example file)
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Runtime data
+logs/
+*.log
+uploads/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
