@@ -9,11 +9,11 @@ import { Role } from '../../shared/enums/user-role.enum';
 const ProductRoutes = express.Router();
 
 
-ProductRoutes.get('/get-stats', authenticate, productRoutes.getProductStats);
+ProductRoutes.get('/get-stats', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.getProductStats);
 ProductRoutes.get('/get-featured', productRoutes.getFeaturedProducts);
 ProductRoutes.get('/get-top-rated', productRoutes.getTopRatedProducts);
-ProductRoutes.get('/low-stock', productRoutes.getLowStockProducts);
-ProductRoutes.get('/out-of-stock', productRoutes.getOutOfStockProducts);
+ProductRoutes.get('/low-stock', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.getLowStockProducts);
+ProductRoutes.get('/out-of-stock', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.getOutOfStockProducts);
 ProductRoutes.get('/search-products', productRoutes.searchProducts);
 ProductRoutes.get('/category/:categoryId', productRoutes.getProductsByCategory);
 ProductRoutes.patch('/bulk/update', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.bulkUpdateProducts);

@@ -14,8 +14,8 @@ categoryRoutes.put("/update-category/:id", authenticate, authorizeRoles([Role.AD
 categoryRoutes.delete("/delete-category/:id", authenticate, authorizeRoles([Role.ADMIN]), categoryController.deleteCategory);
 categoryRoutes.patch("/deactivate-category/:id", authenticate, authorizeRoles([Role.ADMIN]), categoryController.deactivateCategory);
 categoryRoutes.patch("/activate-category/:id", authenticate, authorizeRoles([Role.ADMIN]), categoryController.activateCategory);
-categoryRoutes.get("/get-top-level-category", authenticate, categoryController.getTopLevelCategories);
-categoryRoutes.get("/get-categories-stats", authenticate, categoryController.getCategoryStats);
+categoryRoutes.get("/get-top-level-category", authenticate, authorizeRoles([Role.ADMIN]), categoryController.getTopLevelCategories);
+categoryRoutes.get("/get-categories-stats", authenticate, authorizeRoles([Role.ADMIN]), categoryController.getCategoryStats);
 
 export default categoryRoutes;
 
