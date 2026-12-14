@@ -8,16 +8,78 @@ import { createAdminNotificationsForChannel } from "../notifications/admin-notif
 import { notifyLowStockProducts, sendOrderConfirmationEmail } from "../notifications/automation.service";
 
 const verifyPaystackSignature = (rawBody: Buffer, signature: string | string[] | undefined) => {
-	if (!signature) {
+	const secret = process.env.PAYSTACK_SECRET_KEY;
+	if (!secret || typeof signature !== "string" || !signature) {
 		return false;
 	}
 
-	const hash = crypto
-		.createHmac("sha512", process.env.PAYSTACK_SECRET_KEY as string)
-		.update(rawBody)
-		.digest("hex");
+	const expected = Buffer.from(crypto.createHmac("sha512", secret).update(rawBody).digest("hex"), "utf8");
+	const received = Buffer.from(signature, "utf8");
 
-	return hash === signature;
+	return expected.length === received.length && crypto.timingSafeEqual(expected, received);
+};
+
+const EXPECTED_CURRENCY = "NGN";
+
+/**
+ * A payment that can never be fulfilled as-is (unknown reference, wrong amount or
+ * currency). Retrying won't help, so the webhook acknowledges it and admins are alerted.
+ */
+class PaymentMismatchError extends Error {
+	constructor(message: string, public readonly details: Record<string, unknown> = {}) {
+		super(message);
+		this.name = "PaymentMismatchError";
+	}
+}
+
+/**
+ * Checks Paystack's verified transaction against what we stored when the payment was
+ * initialised. Never trusts amounts from the client or from the webhook body.
+ */
+const assertPaystackMatchesCheckout = (
+	paystackData: any,
+	reference: string,
+	checkout: { id: string; pricing: { grandTotalKobo: number } },
+) => {
+	const details = {
+		reference,
+		checkoutId: checkout.id,
+		expectedAmountKobo: checkout.pricing.grandTotalKobo,
+		paidAmountKobo: paystackData?.amount,
+		paidCurrency: paystackData?.currency,
+	};
+
+	if (paystackData?.status !== "success") {
+		throw new PaymentMismatchError("Paystack transaction is not successful", details);
+	}
+	if (paystackData?.reference !== reference) {
+		throw new PaymentMismatchError("Paystack reference mismatch", details);
+	}
+	if (!Number.isInteger(paystackData?.amount) || paystackData.amount !== checkout.pricing.grandTotalKobo) {
+		throw new PaymentMismatchError("Paystack amount mismatch", details);
+	}
+	if (paystackData?.currency !== EXPECTED_CURRENCY) {
+		throw new PaymentMismatchError("Paystack currency mismatch", details);
+	}
+	const metadataCheckoutId = paystackData?.metadata?.checkout_id;
+	if (metadataCheckoutId && metadataCheckoutId !== checkout.id) {
+		throw new PaymentMismatchError("Paystack metadata checkout mismatch", details);
+	}
+};
+
+const reportPaymentMismatch = async (error: PaymentMismatchError) => {
+	logger.errors.error(`Paystack payment mismatch: ${error.message} ${JSON.stringify(error.details)}`);
+	try {
+		await createAdminNotificationsForChannel("newOrders", {
+			type: "payment_mismatch",
+			title: "Payment needs review",
+			message: `A Paystack payment (${String(error.details.reference)}) could not be matched to its checkout: ${error.message}. The customer may have been charged without an order.`,
+			link: "/orders",
+			metadata: JSON.parse(JSON.stringify(error.details)),
+		});
+	} catch (notifyError: any) {
+		logger.errors.error(`Failed to notify admins of payment mismatch: ${notifyError?.message}`);
+	}
 };
 
 const isRetryableError = (error: any) => {
@@ -40,7 +102,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 			});
 
 			if (!checkout) {
-				throw new Error("Checkout not found");
+				throw new PaymentMismatchError("No checkout found for Paystack reference", { reference });
 			}
 
 			const existingOrder = await tx.order.findFirst({
@@ -63,13 +125,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 				throw new Error("Checkout pricing missing");
 			}
 
-			const amountMatches =
-				paystackData.amount === checkout.pricing.grandTotalKobo &&
-				String(paystackData.currency || "NGN") === "NGN";
-
-			if (!amountMatches) {
-				throw new Error("Paystack amount mismatch");
-			}
+			assertPaystackMatchesCheckout(paystackData, reference, checkout);
 
 			const paystackEmail =
 				paystackData?.customer?.email ||
@@ -91,8 +147,8 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 					email: paystackEmail,
 					reference,
 					paystackReference: reference,
-					amountKobo: paystackData.amount,
-					currency: paystackData.currency || "NGN",
+					amountKobo: checkout.pricing.grandTotalKobo,
+					currency: EXPECTED_CURRENCY,
 					status: PaymentStatus.SUCCESS,
 					paidAt: paystackData.paid_at ? new Date(paystackData.paid_at) : new Date(),
 					paystackResponse: paystackData,
@@ -257,12 +313,21 @@ export const paystackWebhook = async (req: Request, res: Response) => {
 				return res.status(200).json({ message: "Missing reference" });
 			}
 
+			// Never trust the webhook body: re-fetch the transaction from Paystack.
 			const paystackData = await paystackService.verifyTransaction(reference);
 			if (paystackData.status !== "success") {
 				return res.status(200).json({ message: "Payment not successful" });
 			}
 
-			await finalizeOrder(reference, paystackData);
+			try {
+				await finalizeOrder(reference, paystackData);
+			} catch (error: any) {
+				if (error instanceof PaymentMismatchError) {
+					await reportPaymentMismatch(error);
+					return res.status(200).json({ message: "Payment flagged for review" });
+				}
+				throw error;
+			}
 		}
 
 		if (event.event === "refund.processed" || event.event === "refund.failed") {
@@ -313,8 +378,10 @@ export const paystackWebhook = async (req: Request, res: Response) => {
 
 		return res.status(200).json({ message: "Webhook processed" });
 	} catch (error: any) {
+		// Transient failure (DB, network): respond 500 so Paystack retries the webhook
+		// instead of leaving a paid checkout without an order. finalizeOrder is idempotent.
 		logger.errors.error(`Paystack webhook error: ${error.message}`);
-		return res.status(200).json({ message: "Webhook processed" });
+		return res.status(500).json({ message: "Webhook processing failed" });
 	}
 };
 
@@ -356,7 +423,18 @@ export const verifyPayment = async (req: Request, res: Response) => {
 			return res.status(200).json({ status: paystackData.status || "pending" });
 		}
 
-		await finalizeOrder(reference, paystackData);
+		try {
+			await finalizeOrder(reference, paystackData);
+		} catch (error: any) {
+			if (error instanceof PaymentMismatchError) {
+				await reportPaymentMismatch(error);
+				return res.status(409).json({
+					status: "review",
+					message: "We couldn't match this payment to your order. Our team has been notified and will contact you.",
+				});
+			}
+			throw error;
+		}
 
 		const order = await prisma.order.findFirst({
 			where: {
@@ -373,6 +451,6 @@ export const verifyPayment = async (req: Request, res: Response) => {
 		return res.status(200).json({ status: "success", order });
 	} catch (error: any) {
 		logger.errors.error(`Paystack verify error: ${error.message}`);
-		return res.status(500).json({ message: error.message || "Failed to verify payment" });
+		return res.status(500).json({ message: "Failed to verify payment" });
 	}
 };
