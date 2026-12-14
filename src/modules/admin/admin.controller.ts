@@ -162,7 +162,8 @@ export const verifyEmail = async (req: Request, res: Response) => {
   try {
     const user = await prisma.user.findUnique({ where: { email } });
 
-    if (!user) {
+    // These endpoints are for admin accounts only; customers use /api/user.
+    if (!user || user.role !== Role.ADMIN) {
       return res.status(404).json({
         success: false,
         message: "User not found",
@@ -218,7 +219,8 @@ export const requestNewOTP = async (req: Request, res: Response) => {
   try {
     const user = await prisma.user.findUnique({ where: { email } });
 
-    if (!user) {
+    // These endpoints are for admin accounts only; customers use /api/user.
+    if (!user || user.role !== Role.ADMIN) {
       return res.status(404).json({
         success: false,
         message: "User not found",
@@ -248,7 +250,6 @@ export const requestNewOTP = async (req: Request, res: Response) => {
     return res.status(200).json({
       success: true,
       message: "A new OTP has been generated and sent to your email.",
-      newOtp,
     });
   } catch (error: any) {
     console.error(error);

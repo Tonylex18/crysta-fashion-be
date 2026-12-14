@@ -18,7 +18,9 @@ declare global {
 
 export const authenticate = async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const token = req.cookies.accessToken || req.headers.authorization?.split(' ')[1];
+        // Bearer header only. Cookie auth is not accepted, so cross-site requests can't ride a session (CSRF).
+        const authHeader = req.headers.authorization;
+        const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined;
 
         if (!token) {
             throw new UnauthorizedError('Please sign in to access this resource');
@@ -30,9 +32,6 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
         }
 
         const decoded = jwt.verify(token, jwtSecret) as any;
-        
-        // Debug: Log the decoded token to see its structure
-        console.log('Decoded JWT payload:', decoded);
 
         // Check if required fields exist in the token
         if (!decoded.id || !decoded.email) {
@@ -43,7 +42,6 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
         const userRole = decoded.role || decoded.userRole || decoded.user_role;
         
         if (!userRole) {
-            console.error('No role found in JWT payload. Available fields:', Object.keys(decoded));
             throw new UnauthorizedError('Invalid authentication token. Please sign in again');
         }
 
@@ -63,8 +61,7 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
             email: decoded.email
         };
 
-        console.log('User authenticated:', { id: req.user.id, role: req.user.role, email: req.user.email });
-        
+
         next();
     } catch (error) {
         if (error instanceof jwt.JsonWebTokenError) {

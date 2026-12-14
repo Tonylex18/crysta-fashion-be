@@ -238,14 +238,18 @@ export const UserSignUP = async (req: Request, res: Response) => {
     });
     await sendEmail(email, subject, text, html);
 
-    const { password: _password, passwordHash: _passwordHash, ...safeUser } = newUser;
+    const {
+      password: _password,
+      passwordHash: _passwordHash,
+      otp: _otp,
+      otpExpiration: _otpExpiration,
+      tokenVersion: _tokenVersion,
+      ...safeUser
+    } = newUser;
 
-    console.log("New user token:", otp);
-
-    return res.status(201).json({ 
+    return res.status(201).json({
       success: true,
       message: "Registration successful. Please verify your email with the OTP sent to your email.",
-      otp,
       ...session,
       user: safeUser,
     });
@@ -356,7 +360,6 @@ export const requestNewOTP = async (req: Request, res: Response) => {
     return res.status(200).json({
       success: true,
       message: "A new OTP has been generated and sent to your email.",
-      newOtp,
     });
   } catch (error: any) {
     console.error(error);
