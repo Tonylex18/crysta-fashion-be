@@ -1,39 +1,92 @@
-import { Application } from "express";
-import { rateLimit } from "express-rate-limit";
+import { Application, Request } from "express";
+import { rateLimit, Options } from "express-rate-limit";
 
 const MINUTE = 60 * 1000;
 const isProduction = process.env.NODE_ENV === "production";
+const isTest = process.env.NODE_ENV === "test";
 
-const apiLimiter = rateLimit({
-	windowMs: 15 * MINUTE,
-	limit: 3000,
-	standardHeaders: true,
+/** Production limit, or a looser one in development. Never disabled outside tests. */
+const limitFor = (production: number, development: number) => (isProduction ? production : development);
+
+const baseOptions: Partial<Options> = {
+	standardHeaders: "draft-8",
 	legacyHeaders: false,
-	message: "Too many requests, please try again later.",
-	skip: (req) => req.method === "OPTIONS",
+	skip: (req) => isTest || req.method === "OPTIONS",
+};
+
+const message = (text: string) => ({ success: false, message: text });
+
+// Everything under /api, per IP.
+const apiLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(3000, 10000),
+	message: message("Too many requests, please try again later."),
 });
 
+// Password logins, signup and token refresh, per IP. Successful logins don't count.
 const authLimiter = rateLimit({
+	...baseOptions,
 	windowMs: 15 * MINUTE,
-	limit: 50,
-	standardHeaders: true,
-	legacyHeaders: false,
-	message: "Too many authentication attempts, please try again later.",
-	skipSuccessfulRequests: false,
+	limit: limitFor(20, 200),
+	skipSuccessfulRequests: true,
+	message: message("Too many authentication attempts, please try again later."),
+});
+
+// OTP verify/resend, per IP.
+const otpIpLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(10, 100),
+	message: message("Too many verification attempts, please try again later."),
+});
+
+// OTP verify/resend, per target email, so guesses spread across many IPs are still capped.
+const otpEmailLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(10, 100),
+	keyGenerator: (req: Request) => {
+		const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+		return `otp-email:${email}`;
+	},
+	message: message("Too many verification attempts for this account, please try again later."),
+});
+
+// Public forms (contact, newsletter): POSTs only, per IP.
+const publicFormLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 60 * MINUTE,
+	limit: limitFor(10, 100),
+	skip: (req) => isTest || req.method !== "POST",
+	message: message("Too many submissions, please try again later."),
 });
 
 const handleRateLimiting = (app: Application) => {
-	if (!isProduction) {
-		return;
+	app.use("/api", apiLimiter);
+
+	for (const path of [
+		"/api/user/login",
+		"/api/user/sign-up",
+		"/api/user/refresh-token",
+		"/api/admin/admin-login",
+		"/api/admin/admin-signup",
+		"/api/admin/refresh-token",
+	]) {
+		app.use(path, authLimiter);
 	}
 
-	app.use("/api", apiLimiter);
-	app.use("/api/user/login", authLimiter);
-	app.use("/api/user/sign-up", authLimiter);
-	app.use("/api/user/verify-user-mail", authLimiter);
-	app.use("/api/user/request-new-otp", authLimiter);
-	app.use("/api/user/refresh-token", authLimiter);
-	app.use("/api/admin/login", authLimiter);
+	for (const path of [
+		"/api/user/verify-user-mail",
+		"/api/user/request-new-otp",
+		"/api/admin/verify-admin-mail",
+		"/api/admin/request-new-otp",
+	]) {
+		app.use(path, otpIpLimiter, otpEmailLimiter);
+	}
+
+	app.use("/api/contact", publicFormLimiter);
+	app.use("/api/newsletter", publicFormLimiter);
 };
 
 export default handleRateLimiting;
