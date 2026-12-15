@@ -4,7 +4,35 @@ import { renderEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * ONE_HOUR_MS;
 const LOW_STOCK_THRESHOLD = 5;
+
+// Scheduled emails go out at fixed Lagos times (WAT, UTC+1, no daylight saving) and never on
+// boot: a restart or redeploy must not email anyone. A slot can only be sent during its first
+// hour; each recipient is claimed in the database before sending, so overlapping instances
+// (e.g. during a rolling deploy) can't send twice.
+const LAGOS_OFFSET_MS = ONE_HOUR_MS;
+const DIGEST_HOUR = 8; // daily newsletter digest, 08:00 Lagos
+const WEEKLY_REPORT_DAY = 1; // Monday
+const WEEKLY_REPORT_HOUR = 8; // 08:00 Lagos
+const SEND_WINDOW_MS = ONE_HOUR_MS;
+const SCHEDULER_TICK_MS = 5 * 60 * 1000;
+
+/** The most recent daily slot at `hour` (Lagos time) that is not in the future. */
+export const latestDailySlot = (now: Date, hour: number) => {
+  const lagos = new Date(now.getTime() + LAGOS_OFFSET_MS);
+  const slot = Date.UTC(lagos.getUTCFullYear(), lagos.getUTCMonth(), lagos.getUTCDate(), hour) - LAGOS_OFFSET_MS;
+  return new Date(slot <= now.getTime() ? slot : slot - ONE_DAY_MS);
+};
+
+/** The most recent weekly slot on `day` (0 = Sunday) at `hour` (Lagos time) that is not in the future. */
+export const latestWeeklySlot = (now: Date, day: number, hour: number) => {
+  const daily = latestDailySlot(now, hour);
+  const lagosDay = new Date(daily.getTime() + LAGOS_OFFSET_MS).getUTCDay();
+  return new Date(daily.getTime() - ((lagosDay - day + 7) % 7) * ONE_DAY_MS);
+};
+
+const isWithinSendWindow = (now: Date, slot: Date) => now.getTime() - slot.getTime() < SEND_WINDOW_MS;
 
 let automationJobsStarted = false;
 const storefrontUrl = process.env.FRONTEND_URL || "http://localhost:5173";
@@ -300,15 +328,15 @@ export const notifyLowStockProducts = async (productIds: string[]) => {
   });
 };
 
-export const sendDailyNewsletterDigest = async () => {
+/** Sends the digest for `slotStart` to active subscribers who haven't had one since that slot. */
+export const sendDailyNewsletterDigest = async (slotStart: Date) => {
   const now = new Date();
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
+  const notSentThisSlot = [{ lastDigestSentAt: null }, { lastDigestSentAt: { lt: slotStart } }];
 
   const subscribers = await prisma.newsletterSubscription.findMany({
     where: {
       isActive: true,
-      OR: [{ lastDigestSentAt: null }, { lastDigestSentAt: { lt: startOfToday } }],
+      OR: notSentThisSlot,
     },
     take: 250,
   });
@@ -382,16 +410,28 @@ export const sendDailyNewsletterDigest = async () => {
         },
       });
 
-      await sendEmail(subscriber.email, "Your daily Crysta update", text, html);
-      await prisma.newsletterSubscription.update({
-        where: { id: subscriber.id },
+      // Claim this subscriber for the slot first; another instance may be sending too.
+      const claimed = await prisma.newsletterSubscription.updateMany({
+        where: { id: subscriber.id, OR: notSentThisSlot },
         data: { lastDigestSentAt: now },
       });
+      if (claimed.count === 0) return;
+
+      try {
+        await sendEmail(subscriber.email, "Your daily Crysta update", text, html);
+      } catch (error) {
+        await prisma.newsletterSubscription.update({
+          where: { id: subscriber.id },
+          data: { lastDigestSentAt: subscriber.lastDigestSentAt },
+        });
+        throw error;
+      }
     }),
   );
 };
 
-export const sendWeeklyAdminReports = async () => {
+/** Sends the weekly report for `slotStart` to admins who want it and haven't had it since that slot. */
+export const sendWeeklyAdminReports = async (slotStart: Date) => {
   const admins = await prisma.user.findMany({
     where: { role: UserRole.ADMIN },
     include: { adminNotificationPreference: true },
@@ -420,10 +460,10 @@ export const sendWeeklyAdminReports = async () => {
     admins.map(async (admin) => {
       const preferences = admin.adminNotificationPreference;
       const weeklyReportsEnabled = preferences?.weeklyReports ?? true;
-      const lastSentAt = preferences?.lastWeeklyReportSentAt;
+      const lastSentAt = preferences?.lastWeeklyReportSentAt ?? null;
 
       if (!weeklyReportsEnabled) return;
-      if (lastSentAt && now.getTime() - new Date(lastSentAt).getTime() < 7 * 24 * ONE_HOUR_MS) return;
+      if (lastSentAt && lastSentAt >= slotStart) return;
 
       const text = [
         `Hello ${admin.name || "Admin"},`,
@@ -458,16 +498,30 @@ export const sendWeeklyAdminReports = async () => {
         footerNote: "This automated report reflects activity recorded over the last seven days.",
       });
 
-      await sendEmail(admin.email, "Weekly Crysta sales report", text, html);
-
-      await prisma.adminNotificationPreference.upsert({
-        where: { userId: admin.id },
-        update: { lastWeeklyReportSentAt: now },
-        create: {
-          userId: admin.id,
-          lastWeeklyReportSentAt: now,
-        },
+      // Claim this admin for the slot first; another instance may be sending too.
+      // (createMany + skipDuplicates is INSERT ... ON CONFLICT DO NOTHING: safe when both race.)
+      await prisma.adminNotificationPreference.createMany({
+        data: [{ userId: admin.id }],
+        skipDuplicates: true,
       });
+      const claimed = await prisma.adminNotificationPreference.updateMany({
+        where: {
+          userId: admin.id,
+          OR: [{ lastWeeklyReportSentAt: null }, { lastWeeklyReportSentAt: { lt: slotStart } }],
+        },
+        data: { lastWeeklyReportSentAt: now },
+      });
+      if (claimed.count === 0) return;
+
+      try {
+        await sendEmail(admin.email, "Weekly Crysta sales report", text, html);
+      } catch (error) {
+        await prisma.adminNotificationPreference.update({
+          where: { userId: admin.id },
+          data: { lastWeeklyReportSentAt: lastSentAt },
+        });
+        throw error;
+      }
     }),
   );
 };
@@ -476,17 +530,20 @@ export const startAutomationJobs = () => {
   if (automationJobsStarted) return;
   automationJobsStarted = true;
 
-  const runJobs = async () => {
+  // Nothing runs at boot. Every few minutes, check whether a slot has just started.
+  const runDueJobs = async () => {
+    const now = new Date();
+    const digestSlot = latestDailySlot(now, DIGEST_HOUR);
+    const weeklySlot = latestWeeklySlot(now, WEEKLY_REPORT_DAY, WEEKLY_REPORT_HOUR);
     try {
-      await sendDailyNewsletterDigest();
-      await sendWeeklyAdminReports();
+      if (isWithinSendWindow(now, digestSlot)) await sendDailyNewsletterDigest(digestSlot);
+      if (isWithinSendWindow(now, weeklySlot)) await sendWeeklyAdminReports(weeklySlot);
     } catch (error) {
       console.error("Automation jobs failed:", error);
     }
   };
 
-  void runJobs();
   setInterval(() => {
-    void runJobs();
-  }, ONE_HOUR_MS);
+    void runDueJobs();
+  }, SCHEDULER_TICK_MS).unref();
 };
