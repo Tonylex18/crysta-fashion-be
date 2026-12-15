@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
 import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
 import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
+import { dedupeProductUploads } from "../../utils/multer/dedupe-images";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const LOW_STOCK_THRESHOLD = 5;
@@ -235,19 +236,19 @@ export const addProduct = async (req: Request, res: Response) => {
         finalImageUrl = `${baseUrl}/uploads/${filename}`;
       }
 
-      if (files.images && files.images.length > 0) {
-        finalImages = files.images.map((file: any) => {
-          const filename = file.filename || file.originalname;
-          return `${baseUrl}/uploads/${filename}`;
-        });
-      }
+      const galleryUploads =
+        files.images && files.images.length > 0
+          ? files.images
+          : files.image_url && files.image_url.length > 1
+            ? files.image_url.slice(1)
+            : [];
 
-      if (!files.images && files.image_url && files.image_url.length > 1) {
-        finalImages = files.image_url.slice(1).map((file: any) => {
-          const filename = file.filename || file.originalname;
-          return `${baseUrl}/uploads/${filename}`;
-        });
-      }
+      // The same photo picked as main and gallery image would otherwise be stored twice.
+      const { gallery } = await dedupeProductUploads(files.image_url?.[0], galleryUploads);
+      finalImages = gallery.map((file: any) => {
+        const filename = file.filename || file.originalname;
+        return `${baseUrl}/uploads/${filename}`;
+      });
     } else if (singleFile) {
       const filename = (singleFile as any).filename || (singleFile as any).originalname;
       finalImageUrl = `${baseUrl}/uploads/${filename}`;
@@ -553,10 +554,23 @@ export const updateProduct = async (req: Request, res: Response) => {
         updateData.imageUrl = `${baseUrl}/uploads/${files.image_url[0].filename}`;
       }
 
-      if (files.images && files.images.length > 0) {
+      const newMain = files.image_url?.[0];
+      const newGallery = files.images || [];
+      if (newMain || newGallery.length > 0) {
         const baseUrl = process.env.BASE_URL || "http://localhost:5001";
-        const imageUrls = files.images.map((file) => `${baseUrl}/uploads/${file.filename}`);
-        updateData.images = [...(currentProduct.images || []), ...imageUrls];
+        // Skip uploads that repeat the main image or an image the product already has,
+        // and drop an existing gallery image that is the same as a new main image.
+        const { gallery, existingGalleryDuplicatingMain } = await dedupeProductUploads(newMain, newGallery, {
+          imageUrl: currentProduct.imageUrl,
+          images: currentProduct.images,
+        });
+        const imageUrls = gallery.map((file) => `${baseUrl}/uploads/${file.filename}`);
+        const keptExisting = (currentProduct.images || []).filter(
+          (url) => !existingGalleryDuplicatingMain.includes(url)
+        );
+        if (imageUrls.length > 0 || keptExisting.length !== (currentProduct.images || []).length) {
+          updateData.images = [...keptExisting, ...imageUrls];
+        }
       }
     }
 
