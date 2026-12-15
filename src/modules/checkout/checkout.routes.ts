@@ -1,5 +1,5 @@
 import express from "express";
-import { authenticate } from "../../shared/middleware/authenticate";
+import { authenticateVerified } from "../../shared/middleware/require-verified-email";
 import {
 	startCheckout,
 	setCheckoutAddress,
@@ -9,9 +9,9 @@ import {
 
 const checkoutRoutes = express.Router();
 
-checkoutRoutes.post("/start", authenticate, startCheckout);
-checkoutRoutes.post("/:id/address", authenticate, setCheckoutAddress);
-checkoutRoutes.post("/:id/select-shipping", authenticate, selectShippingOption);
-checkoutRoutes.post("/:id/init-payment", authenticate, initializePayment);
+checkoutRoutes.post("/start", authenticateVerified, startCheckout);
+checkoutRoutes.post("/:id/address", authenticateVerified, setCheckoutAddress);
+checkoutRoutes.post("/:id/select-shipping", authenticateVerified, selectShippingOption);
+checkoutRoutes.post("/:id/init-payment", authenticateVerified, initializePayment);
 
 export default checkoutRoutes;

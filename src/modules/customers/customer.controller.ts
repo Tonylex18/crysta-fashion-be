@@ -7,6 +7,7 @@ import sendEmail from "../../utils/sendMail/nodeMailer";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
 import { prisma } from "../../utils/prisma";
 import { clearSession, issueSession, refreshSession, revokeSessions } from "../../utils/auth-session";
+import { EMAIL_NOT_VERIFIED_CODE, emailNotVerifiedBody } from "../../shared/middleware/require-verified-email";
 import type { Prisma } from "../../generated/prisma/client";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { subscribeEmailToNewsletter } from "../notifications/automation.service";
@@ -132,19 +133,17 @@ export const UserLogin = async (req: Request, res: Response) => {
       });
     }
 
-    if (!user.isEmailVerified) {
-      return res.status(403).json({
-        success: false,
-        message: "Email not verified. Please verify your email to login.",
-      });
-    }
-
     const isPasswordMatch = await comparePasswords(password, user.password);
     if (!isPasswordMatch) {
       return res.status(401).json({
         success: false,
         message: "Invalid credentials",
       });
+    }
+
+    // Checked after the password so only the account owner learns it is unverified.
+    if (!user.isEmailVerified) {
+      return res.status(403).json(emailNotVerifiedBody(user.email));
     }
 
     const session = issueSession(res, user, "user");
@@ -223,8 +222,8 @@ export const UserSignUP = async (req: Request, res: Response) => {
       source: "account_signup",
     });
 
-    const session = issueSession(res, newUser, "user");
-
+    // No session yet: the account can't sign in, shop or check out until the email OTP
+    // is verified. POST /api/user/verify-user-mail issues the session.
     const subject = "Email Verification OTP";
     const text = `Your OTP for email verification is: ${otp}`;
     const html = renderOtpEmailTemplate({
@@ -249,8 +248,10 @@ export const UserSignUP = async (req: Request, res: Response) => {
 
     return res.status(201).json({
       success: true,
+      code: EMAIL_NOT_VERIFIED_CODE,
+      requiresVerification: true,
       message: "Registration successful. Please verify your email with the OTP sent to your email.",
-      ...session,
+      email: safeUser.email,
       user: safeUser,
     });
     
@@ -291,7 +292,7 @@ export const verifyEmail = async (req: Request, res: Response) => {
       user.otpExpiration &&
       new Date(user.otpExpiration).getTime() > Date.now()
     ) {
-      await prisma.user.update({
+      const verifiedUser = await prisma.user.update({
         where: { id: user.id },
         data: {
           isEmailVerified: true,
@@ -300,9 +301,22 @@ export const verifyEmail = async (req: Request, res: Response) => {
         },
       });
 
+      // Verification is what signs a new customer in.
+      const session = issueSession(res, verifiedUser, "user");
+      const {
+        password: _password,
+        passwordHash: _passwordHash,
+        otp: _otp,
+        otpExpiration: _otpExpiration,
+        tokenVersion: _tokenVersion,
+        ...safeUser
+      } = verifiedUser;
+
       return res.status(200).json({
         success: true,
         message: "Email verified successfully!",
+        ...session,
+        user: safeUser,
       });
     }
 

@@ -1,5 +1,5 @@
 import express from "express";
-import { authenticate } from "../../shared/middleware/authenticate";
+import { authenticateVerified } from "../../shared/middleware/require-verified-email";
 import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
 import { Role } from "../../shared/enums/user-role.enum";
 import {
@@ -13,12 +13,12 @@ import {
 
 const orderRoutes = express.Router();
 
-orderRoutes.get("/", authenticate, listOrders);
-orderRoutes.get("/get-all-orders", authenticate, listOrders);
-orderRoutes.put("/update-order-status/:id", authenticate, authorizeRoles([Role.ADMIN]), updateOrderStatus);
-orderRoutes.put("/update-payment-status/:id", authenticate, authorizeRoles([Role.ADMIN]), updatePaymentStatus);
-orderRoutes.post("/:id/cancel", authenticate, authorizeRoles([Role.ADMIN]), cancelOrder);
-orderRoutes.get("/by-reference/:reference", authenticate, getOrderByReference);
-orderRoutes.get("/:id", authenticate, getOrderById);
+orderRoutes.get("/", authenticateVerified, listOrders);
+orderRoutes.get("/get-all-orders", authenticateVerified, listOrders);
+orderRoutes.put("/update-order-status/:id", authenticateVerified, authorizeRoles([Role.ADMIN]), updateOrderStatus);
+orderRoutes.put("/update-payment-status/:id", authenticateVerified, authorizeRoles([Role.ADMIN]), updatePaymentStatus);
+orderRoutes.post("/:id/cancel", authenticateVerified, authorizeRoles([Role.ADMIN]), cancelOrder);
+orderRoutes.get("/by-reference/:reference", authenticateVerified, getOrderByReference);
+orderRoutes.get("/:id", authenticateVerified, getOrderById);
 
 export default orderRoutes;

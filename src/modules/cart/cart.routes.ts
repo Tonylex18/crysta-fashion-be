@@ -1,13 +1,13 @@
 import express from "express";
-import { authenticate } from "../../shared/middleware/authenticate";
+import { authenticateVerified } from "../../shared/middleware/require-verified-email";
 import { addCartItem, clearCart, getCart, removeCartItem, updateCartItem } from "./cart.controller";
 
 const CartRoutes = express.Router();
 
-CartRoutes.get("/", authenticate, getCart);
-CartRoutes.post("/items", authenticate, addCartItem);
-CartRoutes.put("/items/:item_id", authenticate, updateCartItem);
-CartRoutes.delete("/items/:item_id", authenticate, removeCartItem);
-CartRoutes.delete("/", authenticate, clearCart);
+CartRoutes.get("/", authenticateVerified, getCart);
+CartRoutes.post("/items", authenticateVerified, addCartItem);
+CartRoutes.put("/items/:item_id", authenticateVerified, updateCartItem);
+CartRoutes.delete("/items/:item_id", authenticateVerified, removeCartItem);
+CartRoutes.delete("/", authenticateVerified, clearCart);
 
 export default CartRoutes;
