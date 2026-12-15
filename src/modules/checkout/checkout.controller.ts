@@ -238,6 +238,32 @@ export const startCheckout = async (req: Request, res: Response) => {
 	}
 };
 
+const ADDRESS_LIMITS = { street: 200, landmark: 200 } as const;
+
+const trimmedText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * Matches the state and city against the seeded State/City tables (case-insensitive) and
+ * returns their stored names, so shipping fees and orders always use a real location.
+ */
+const resolveDeliveryLocation = async (stateInput: string, cityInput: string) => {
+	const state = await prisma.state.findFirst({
+		where: { name: { equals: stateInput, mode: "insensitive" } },
+		select: { id: true, name: true },
+	});
+	if (!state) {
+		return { error: "Unknown state. Choose a state from the list." } as const;
+	}
+	const city = await prisma.city.findFirst({
+		where: { stateId: state.id, name: { equals: cityInput, mode: "insensitive" } },
+		select: { name: true },
+	});
+	if (!city) {
+		return { error: `Unknown city for ${state.name}. Choose a city from the list.` } as const;
+	}
+	return { state: state.name, city: city.name } as const;
+};
+
 export const setCheckoutAddress = async (req: Request, res: Response) => {
 	try {
 		const userId = req.user?.id;
@@ -250,16 +276,33 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Invalid checkout id" });
 		}
 
-		const { state, city, street, landmark, phone } = req.body;
+		const body = req.body ?? {};
+		const stateInput = trimmedText(body.state);
+		const cityInput = trimmedText(body.city);
+		const street = trimmedText(body.street);
+		const landmark = trimmedText(body.landmark) || undefined;
+		const phone = trimmedText(typeof body.phone === "number" ? String(body.phone) : body.phone);
 
-		if (!state || !city || !street || !phone) {
+		if (!stateInput || !cityInput || !street || !phone) {
 			return res.status(400).json({ message: "State, city, street and phone are required" });
 		}
 
+		if (street.length > ADDRESS_LIMITS.street || (landmark?.length ?? 0) > ADDRESS_LIMITS.landmark) {
+			return res.status(400).json({
+				message: `Street and landmark must be at most ${ADDRESS_LIMITS.street} characters`,
+			});
+		}
+
 		const phoneRegex = /^\+?\d{7,15}$/;
-		if (!phoneRegex.test(String(phone))) {
+		if (!phoneRegex.test(phone)) {
 			return res.status(400).json({ message: "Invalid phone number" });
 		}
+
+		const location = await resolveDeliveryLocation(stateInput, cityInput);
+		if ("error" in location) {
+			return res.status(400).json({ message: location.error });
+		}
+		const { state, city } = location;
 
 		const checkout = await prisma.checkout.findFirst({
 			where: { id, userId },
