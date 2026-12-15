@@ -561,3 +561,13 @@ model AdminNotification {
   @@index([userId, isRead, createdAt])
   @@index([type, createdAt])
 }
+
+// Shared rate-limit counters (fixed window), so limits hold across restarts and server instances.
+// key = "<limiter name>:<sha256 of the client key>", so no raw emails or IPs are stored.
+model RateLimitCounter {
+  key     String   @id
+  hits    Int
+  resetAt DateTime @db.Timestamptz(3)
+
+  @@index([resetAt])
+}

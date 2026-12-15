@@ -1,6 +1,7 @@
 import { Application, Request } from "express";
 import { rateLimit, Options } from "express-rate-limit";
 import { LOGIN_LOCK_MINUTES, LOGIN_MAX_FAILURES, loginLockedBody } from "../utils/login-guard";
+import { PostgresRateLimitStore } from "../utils/rate-limit-store";
 
 const MINUTE = 60 * 1000;
 const isProduction = process.env.NODE_ENV === "production";
@@ -17,7 +18,13 @@ const baseOptions: Partial<Options> = {
 
 const message = (text: string) => ({ success: false, message: text });
 
-// Everything under /api, per IP.
+const emailKey = (req: Request) => (typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "");
+
+// Counters below live in Postgres (shared by all instances, kept across restarts). Only the
+// coarse /api limiter stays in memory: it runs on every request and is a flood guard, not a security limit.
+const sharedStore = (name: string) => new PostgresRateLimitStore(name);
+
+// Everything under /api, per IP. In memory on purpose (see above).
 const apiLimiter = rateLimit({
 	...baseOptions,
 	windowMs: 15 * MINUTE,
@@ -31,6 +38,7 @@ const authLimiter = rateLimit({
 	windowMs: 15 * MINUTE,
 	limit: limitFor(20, 200),
 	skipSuccessfulRequests: true,
+	store: sharedStore("auth-ip"),
 	message: message("Too many authentication attempts, please try again later."),
 });
 
@@ -42,10 +50,8 @@ const loginEmailLimiter = rateLimit({
 	windowMs: LOGIN_LOCK_MINUTES * MINUTE,
 	limit: LOGIN_MAX_FAILURES,
 	skipSuccessfulRequests: true,
-	keyGenerator: (req: Request) => {
-		const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-		return `login-email:${email}`;
-	},
+	keyGenerator: (req: Request) => `login-email:${emailKey(req)}`,
+	store: sharedStore("login-email"),
 	message: loginLockedBody,
 });
 
@@ -54,6 +60,7 @@ const otpIpLimiter = rateLimit({
 	...baseOptions,
 	windowMs: 15 * MINUTE,
 	limit: limitFor(10, 100),
+	store: sharedStore("otp-ip"),
 	message: message("Too many verification attempts, please try again later."),
 });
 
@@ -62,10 +69,8 @@ const otpEmailLimiter = rateLimit({
 	...baseOptions,
 	windowMs: 15 * MINUTE,
 	limit: limitFor(10, 100),
-	keyGenerator: (req: Request) => {
-		const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-		return `otp-email:${email}`;
-	},
+	keyGenerator: (req: Request) => `otp-email:${emailKey(req)}`,
+	store: sharedStore("otp-email"),
 	message: message("Too many verification attempts for this account, please try again later."),
 });
 
@@ -75,6 +80,7 @@ const publicFormLimiter = rateLimit({
 	windowMs: 60 * MINUTE,
 	limit: limitFor(10, 100),
 	skip: (req) => isTest || req.method !== "POST",
+	store: sharedStore("public-form-ip"),
 	message: message("Too many submissions, please try again later."),
 });
 
