@@ -15,12 +15,21 @@ const sanitizeUser = (user: any) => {
   return safe;
 };
 
+// One answer for unknown email, non-admin and wrong password, so the login can't be used to find accounts.
+const INVALID_ADMIN_LOGIN = {
+  success: false,
+  message: "Invalid email or password",
+};
+
+// Compared against when the account doesn't exist, so every failure costs one bcrypt compare.
+const DUMMY_PASSWORD_HASH = hashPassword(`no-such-account-${Math.random()}`);
+
 // Login a user
 export const AdminLogin = async (req: Request, res: Response) => {
   const { email, password } = req.body;
 
   try {
-    if (!email || !password) {
+    if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
       return res.status(400).json({
         success: false,
         message: "Please provide all data",
@@ -28,32 +37,17 @@ export const AdminLogin = async (req: Request, res: Response) => {
     }
 
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
+    const isPasswordMatch = await comparePasswords(password, user?.password || DUMMY_PASSWORD_HASH);
+
+    if (!user || !isPasswordMatch || user.role !== Role.ADMIN) {
+      return res.status(401).json(INVALID_ADMIN_LOGIN);
     }
 
-    if (user.role !== Role.ADMIN) {
-      return res.status(403).json({
-        success: false,
-        message: "Admin access required",
-      });
-    }
-
+    // Only reached with the right admin password, so it reveals nothing to a guesser.
     if (!user.isEmailVerified) {
       return res.status(403).json({
         success: false,
         message: "Email not verified. Please verify your email to login.",
-      });
-    }
-
-    const isPasswordMatch = await comparePasswords(password, user.password);
-    if (!isPasswordMatch) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid credentials",
       });
     }
 
