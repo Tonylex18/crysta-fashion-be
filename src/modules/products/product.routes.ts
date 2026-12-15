@@ -2,6 +2,7 @@ import express from 'express';
 import { productRoutes } from './product.controller';
 import multer from '../../utils/multer/multer';
 import { authenticate } from '../../shared/middleware/authenticate';
+import { optionalAuthenticate } from '../../shared/middleware/optional-authenticate';
 import { authorizeRoles } from '../../shared/middleware/auth-user-roles.middleware';
 import { Role } from '../../shared/enums/user-role.enum';
 import { requireReauth } from "../../shared/middleware/require-reauth";
@@ -22,7 +23,7 @@ ProductRoutes.delete('/bulk/delete', authenticate, authorizeRoles([Role.ADMIN]),
 ProductRoutes.post('/add-product', authenticate, authorizeRoles([Role.ADMIN]),  multer.uploadFiles.fields([ { name: 'image_url', maxCount: 1 },
     { name: 'images', maxCount: 10 }, ]),
    productRoutes.addProduct);
-ProductRoutes.get('/get-products', productRoutes.getAllProducts);
+ProductRoutes.get('/get-products', optionalAuthenticate, productRoutes.getAllProducts);
 ProductRoutes.get('/get-single-product/:id', productRoutes.getProductById);
 ProductRoutes.put('/update-product/:id', authenticate, authorizeRoles([Role.ADMIN]),  multer.uploadFiles.fields([ { name: 'image_url', maxCount: 1 },
     { name: 'images', maxCount: 10 }, ]), productRoutes.updateProduct);

@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
+import { isAdminRequest } from "../../shared/middleware/optional-authenticate";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -170,7 +171,10 @@ export const getAllSubcategories = async (req: Request, res: Response) => {
 
     const where: any = { parentId: { not: null } };
 
-    if (isActive !== "all") {
+    // Only admins may list hidden subcategories; everyone else always gets active ones.
+    if (!isAdminRequest(req)) {
+      where.isActive = true;
+    } else if (isActive !== "all") {
       where.isActive = isActive === "true";
     }
 

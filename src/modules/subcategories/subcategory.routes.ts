@@ -1,5 +1,6 @@
 import express from "express";
 import { authenticate } from "../../shared/middleware/authenticate";
+import { optionalAuthenticate } from "../../shared/middleware/optional-authenticate";
 import { createSubcategory, deleteSubcategory, getAllSubcategories } from "./subcategory.controller";
 import multer from "../../utils/multer/multer";
 import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
@@ -8,7 +9,7 @@ import { requireReauth } from "../../shared/middleware/require-reauth";
 
 const subcategoryRoutes = express.Router();
 
-subcategoryRoutes.get("/get-all-subcategories", getAllSubcategories);
+subcategoryRoutes.get("/get-all-subcategories", optionalAuthenticate, getAllSubcategories);
 subcategoryRoutes.post(
   "/create-subcategory",
   authenticate,

@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
+import { isAdminRequest } from "../../shared/middleware/optional-authenticate";
 import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
 import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
 import { dedupeProductUploads } from "../../utils/multer/dedupe-images";
@@ -333,7 +334,10 @@ export const getAllProducts = async (req: Request, res: Response) => {
 
     const where: any = {};
 
-    if (isActive !== "all") {
+    // Only admins may list hidden products; everyone else always gets active ones.
+    if (!isAdminRequest(req)) {
+      where.isActive = true;
+    } else if (isActive !== "all") {
       where.isActive = isActive === "true";
     }
 
