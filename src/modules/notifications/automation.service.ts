@@ -209,6 +209,50 @@ export const sendPaymentStatusEmail = async (order: any, paymentStatus: PaymentS
   await sendEmail(email, subject, text, html);
 };
 
+/** Sent when Paystack charged the customer but the order could not be created. */
+export const sendFailedFulfillmentEmail = async (payload: {
+  email: string;
+  name?: string | null;
+  reference: string;
+  amountKobo: number;
+  refundStarted: boolean;
+}) => {
+  const name = payload.name || "Customer";
+  const amount = formatCurrency(payload.amountKobo);
+  const refundLine = payload.refundStarted
+    ? `We have started a full refund of ${amount}. Depending on your bank it can take a few working days to reach you.`
+    : `We will refund the full ${amount}. Our team has been notified and will process it shortly.`;
+
+  const text = [
+    `Hello ${name},`,
+    "",
+    "We received your payment, but we couldn't complete your order because one or more items are no longer available.",
+    refundLine,
+    `Payment reference: ${payload.reference}`,
+    "",
+    "We're sorry for the inconvenience. Contact support with your payment reference if you have questions.",
+  ].join("\n");
+
+  const html = renderEmailTemplate({
+    preheader: "We couldn't complete your order and are refunding your payment.",
+    eyebrow: "Order update",
+    title: "We couldn't complete your order",
+    summary: "One or more items sold out before your order could be placed.",
+    greeting: `Hello ${name},`,
+    metrics: [
+      { label: "Amount", value: amount },
+      { label: "Refund", value: payload.refundStarted ? "Started" : "Being arranged" },
+    ],
+    paragraphs: [refundLine, `Payment reference: ${payload.reference}`],
+    action: {
+      label: "Continue shopping",
+      url: storefrontUrl,
+    },
+  });
+
+  await sendEmail(payload.email, "We couldn't complete your order: refund on the way", text, html);
+};
+
 export const sendContactAcknowledgementEmail = async (payload: {
   email: string;
   name: string;

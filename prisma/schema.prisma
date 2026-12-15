@@ -30,6 +30,8 @@ enum PaymentStatus {
   REFUND_PENDING
   REFUNDED
   REFUND_FAILED
+  // Charged by Paystack, but the order could not be created (e.g. an item sold out).
+  FAILED_FULFILLMENT
 }
 
 enum RefundStatus {
@@ -421,15 +423,15 @@ model OrderPayment {
 
 model Refund {
   id              String       @id @default(uuid())
-  order           Order        @relation(fields: [orderId], references: [id])
-  orderId         String       @unique
-  paymentReference String
+  // Null when the payment never became an order (failed fulfilment refund).
+  order           Order?       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderId         String?      @unique
+  // One refund per Paystack payment: guards against double refunds on webhook retries.
+  paymentReference String      @unique
   amountKobo      Int
   status          RefundStatus @default(PENDING)
   createdAt       DateTime     @default(now())
   processedAt     DateTime?
-
-  @@index([paymentReference])
 }
 
 model Payment {
