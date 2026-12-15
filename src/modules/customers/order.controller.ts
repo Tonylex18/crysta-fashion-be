@@ -298,6 +298,29 @@ const SYSTEM_PAYMENT_STATUSES = new Set<PaymentStatus>([
 	PaymentStatus.FAILED_FULFILLMENT,
 ]);
 
+// Allowed next steps for each order status. DELIVERED and CANCELLED are final.
+// Shipped orders can't be cancelled here: they need a return first.
+const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
+	[OrderStatus.PENDING_FULFILLMENT]: [OrderStatus.PROCESSING, OrderStatus.CANCELLED],
+	[OrderStatus.PROCESSING]: [OrderStatus.SHIPPED, OrderStatus.CANCELLED],
+	[OrderStatus.SHIPPED]: [OrderStatus.DELIVERED],
+	[OrderStatus.DELIVERED]: [],
+	[OrderStatus.CANCELLED]: [],
+};
+
+const canTransitionOrder = (from: OrderStatus, to: OrderStatus) =>
+	ORDER_STATUS_TRANSITIONS[from]?.includes(to) ?? false;
+
+const transitionErrorMessage = (from: OrderStatus, to: OrderStatus) => {
+	// Same words as the admin status dropdown.
+	const label = (status: OrderStatus) =>
+		status === OrderStatus.PENDING_FULFILLMENT ? "pending" : status.toLowerCase();
+	const next = ORDER_STATUS_TRANSITIONS[from] ?? [];
+	return next.length
+		? `Can't change a ${label(from)} order to ${label(to)}. Allowed: ${next.map(label).join(", ")}`
+		: `This order is ${label(from)} and can't be changed`;
+};
+
 export const updateOrderStatus = async (req: Request, res: Response) => {
 	try {
 		const role = req.user?.role;
@@ -328,15 +351,32 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
 			return res.status(404).json({ message: "Order not found" });
 		}
 
-		const order = await prisma.order.update({
-			where: { id },
+		if (existingOrder.status === parsed) {
+			return res.status(200).json(mapOrder(existingOrder));
+		}
+		// Cancelling must go through the cancel action, which also refunds the payment.
+		if (parsed === OrderStatus.CANCELLED) {
+			return res.status(400).json({ message: "Use the cancel action to cancel an order" });
+		}
+		if (!canTransitionOrder(existingOrder.status, parsed)) {
+			return res.status(409).json({ message: transitionErrorMessage(existingOrder.status, parsed) });
+		}
+
+		// Only update if the status is still the one we checked, so two admins can't skip a step.
+		const { count } = await prisma.order.updateMany({
+			where: { id, status: existingOrder.status },
 			data: { status: parsed },
+		});
+		if (count === 0) {
+			return res.status(409).json({ message: "Order status changed meanwhile; reload and try again" });
+		}
+
+		const order = await prisma.order.findUniqueOrThrow({
+			where: { id },
 			include: orderInclude,
 		});
 
-		if (existingOrder.status !== parsed) {
-			await sendOrderStatusEmail(order, parsed);
-		}
+		await sendOrderStatusEmail(order, parsed);
 
 		return res.status(200).json(mapOrder(order));
 	} catch (error: any) {
@@ -432,10 +472,21 @@ export const cancelOrder = async (req: Request, res: Response) => {
 		if (!order) {
 			return res.status(404).json({ message: "Order not found" });
 		}
+		if (!canTransitionOrder(order.status, OrderStatus.CANCELLED)) {
+			return res.status(409).json({ message: transitionErrorMessage(order.status, OrderStatus.CANCELLED) });
+		}
 
-		const updated = await prisma.order.update({
-			where: { id },
+		// Conditional, so a double click or two admins can't cancel (and refund) twice.
+		const { count } = await prisma.order.updateMany({
+			where: { id, status: order.status },
 			data: { status: OrderStatus.CANCELLED },
+		});
+		if (count === 0) {
+			return res.status(409).json({ message: "Order status changed meanwhile; reload and try again" });
+		}
+
+		const updated = await prisma.order.findUniqueOrThrow({
+			where: { id },
 			include: orderInclude,
 		});
 
