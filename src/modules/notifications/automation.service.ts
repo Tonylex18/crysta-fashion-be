@@ -253,27 +253,24 @@ export const sendFailedFulfillmentEmail = async (payload: {
   await sendEmail(payload.email, "We couldn't complete your order: refund on the way", text, html);
 };
 
-export const sendContactAcknowledgementEmail = async (payload: {
-  email: string;
-  name: string;
-  subject: string;
-}) => {
+// Goes to whatever address the visitor typed, so it repeats nothing they wrote: otherwise the contact
+// form could be used to send our email, with their text in it, to anyone.
+export const sendContactAcknowledgementEmail = async (payload: { email: string }) => {
   const text = [
-    `Hello ${payload.name},`,
+    "Hello,",
     "",
-    `We have received your message about "${payload.subject}".`,
+    "We have received your message.",
     "Our team will review it and get back to you as soon as possible.",
     "",
     "Thanks for contacting Crysta.",
   ].join("\n");
 
   const html = renderEmailTemplate({
-    preheader: `We received your message about ${payload.subject}.`,
+    preheader: "We received your message.",
     eyebrow: "Support",
     title: "We received your message",
     summary: "Our team has your message and will review it shortly.",
-    greeting: `Hello ${payload.name},`,
-    highlights: [`Subject: ${payload.subject}`],
+    greeting: "Hello,",
     paragraphs: [
       "A support team member will review your message and respond as soon as possible.",
       "You can reply to this email if you need to add more context.",

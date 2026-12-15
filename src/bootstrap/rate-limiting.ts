@@ -1,7 +1,8 @@
-import { Application, Request } from "express";
+import { Application, Request, RequestHandler } from "express";
 import { rateLimit, Options } from "express-rate-limit";
 import { LOGIN_LOCK_MINUTES, LOGIN_MAX_FAILURES, loginLockedBody } from "../utils/login-guard";
 import { PostgresRateLimitStore } from "../utils/rate-limit-store";
+import { requireTurnstile, TurnstileAction } from "../shared/middleware/require-turnstile";
 
 const MINUTE = 60 * 1000;
 const isProduction = process.env.NODE_ENV === "production";
@@ -84,6 +85,63 @@ const publicFormLimiter = rateLimit({
 	message: message("Too many submissions, please try again later."),
 });
 
+// Signups, per IP. Counts every attempt: each successful signup sends an email.
+const signupIpLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 60 * MINUTE,
+	limit: limitFor(5, 50),
+	store: sharedStore("signup-ip"),
+	message: message("Too many sign-up attempts, please try again later."),
+});
+
+// --- Public routes that send an email to an address the visitor types in (contact acknowledgement,
+// newsletter welcome, signup code, OTP resend). These run after the captcha, so only requests that
+// solved it are counted, and nobody can use up someone else's allowance without solving captchas.
+
+const tooManyEmails = message("Too many emails have been sent to this address. Please try again later.");
+
+// Per recipient, across all four routes: one address can't be flooded from many IPs.
+const recipientHourlyLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 60 * MINUTE,
+	limit: limitFor(6, 60),
+	keyGenerator: (req: Request) => `recipient-hour:${emailKey(req)}`,
+	store: sharedStore("recipient-hour"),
+	message: tooManyEmails,
+});
+
+const recipientDailyLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 24 * 60 * MINUTE,
+	limit: limitFor(12, 120),
+	keyGenerator: (req: Request) => `recipient-day:${emailKey(req)}`,
+	store: sharedStore("recipient-day"),
+	message: tooManyEmails,
+});
+
+// Store-wide daily cap on these emails, below the mail account's own sending limit, so a captcha
+// farm can't get the Gmail account suspended. Order and payment emails don't count toward it.
+const PUBLIC_EMAIL_DAILY_LIMIT = Number(process.env.PUBLIC_EMAIL_DAILY_LIMIT) || 400;
+const publicEmailDailyCap = rateLimit({
+	...baseOptions,
+	windowMs: 24 * 60 * MINUTE,
+	limit: limitFor(PUBLIC_EMAIL_DAILY_LIMIT, 10 * PUBLIC_EMAIL_DAILY_LIMIT),
+	keyGenerator: () => "all",
+	store: sharedStore("public-email-day"),
+	handler: (_req, res, _next, options) => {
+		console.error(`Public email daily cap (${options.limit}) reached: contact, newsletter, signup and OTP resend are paused.`);
+		res.status(options.statusCode).json(message("We're receiving a lot of requests right now. Please try again later."));
+	},
+});
+
+/** Captcha, then the per-recipient and store-wide email limits. Put it before the handler on each route. */
+export const emailSendGuards = (action: TurnstileAction): RequestHandler[] => [
+	requireTurnstile(action),
+	recipientHourlyLimiter,
+	recipientDailyLimiter,
+	publicEmailDailyCap,
+];
+
 const handleRateLimiting = (app: Application) => {
 	app.use("/api", apiLimiter);
 
@@ -111,6 +169,8 @@ const handleRateLimiting = (app: Application) => {
 	]) {
 		app.use(path, otpIpLimiter, otpEmailLimiter);
 	}
+
+	app.use("/api/user/sign-up", signupIpLimiter);
 
 	app.use("/api/contact", publicFormLimiter);
 	app.use("/api/newsletter", publicFormLimiter);

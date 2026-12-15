@@ -5,6 +5,7 @@ import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middlewa
 import { Role } from "../../shared/enums/user-role.enum";
 import { requireTrustedOrigin } from "../../utils/auth-session";
 import { requireReauth } from "../../shared/middleware/require-reauth";
+import { emailSendGuards } from "../../bootstrap/rate-limiting";
 import {
   getAdminProfile,
   getNotificationPreferences,
@@ -20,7 +21,7 @@ const adminRoutes = express.Router()
 adminRoutes.post('/admin-signup', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, adminController.AdminSignUP)
 adminRoutes.post('/admin-login', adminController.AdminLogin)
 adminRoutes.post('/verify-admin-mail', adminController.verifyEmail)
-adminRoutes.post('/request-new-otp', adminController.requestNewOTP)
+adminRoutes.post('/request-new-otp', ...emailSendGuards("otp_resend"), adminController.requestNewOTP)
 adminRoutes.get('/profile', authenticate, authorizeRoles([Role.ADMIN]), getAdminProfile)
 adminRoutes.get('/notifications', authenticate, authorizeRoles([Role.ADMIN]), getNotifications)
 adminRoutes.post('/notifications/read-all', authenticate, authorizeRoles([Role.ADMIN]), readAllNotifications)

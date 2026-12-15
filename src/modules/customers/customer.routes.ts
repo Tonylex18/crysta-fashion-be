@@ -5,12 +5,13 @@ import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middlewa
 import { Role } from "../../shared/enums/user-role.enum";
 import { requireTrustedOrigin } from "../../utils/auth-session";
 import { requireReauth } from "../../shared/middleware/require-reauth";
+import { emailSendGuards } from "../../bootstrap/rate-limiting";
 
 const userRoutes = express.Router();
 
-userRoutes.post('/sign-up', userController.UserSignUP)
+userRoutes.post('/sign-up', ...emailSendGuards("signup"), userController.UserSignUP)
 userRoutes.post('/verify-user-mail', userController.verifyEmail)
-userRoutes.post('/request-new-otp', userController.requestNewOTP)
+userRoutes.post('/request-new-otp', ...emailSendGuards("otp_resend"), userController.requestNewOTP)
 userRoutes.get('/get-all-users', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, userController.getAllUsers)
 userRoutes.get('/get-a-user/:id', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, userController.getaUser)
 userRoutes.post('/login', userController.UserLogin)

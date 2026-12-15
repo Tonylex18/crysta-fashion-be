@@ -148,9 +148,20 @@ export const UserLogin = async (req: Request, res: Response) => {
     }
     await clearFailedLogins(user);
 
-    // Checked after the password so only the account owner learns it is unverified.
+    // Checked after the password so only the account owner learns it is unverified. The right password
+    // proves ownership, so a fresh code is sent here (no captcha needed), unless the last one is still valid.
     if (!user.isEmailVerified) {
-      return res.status(403).json(emailNotVerifiedBody(user.email));
+      const hasValidCode = !!user.otpExpiration && user.otpExpiration.getTime() > Date.now();
+      let otpSent = false;
+      if (!hasValidCode) {
+        try {
+          await sendNewVerificationCode(user);
+          otpSent = true;
+        } catch (error: any) {
+          console.error("Could not send verification code at login:", error?.message);
+        }
+      }
+      return res.status(403).json({ ...emailNotVerifiedBody(user.email), otpSent });
     }
 
     const session = await issueSession(res, user, "user");
@@ -353,6 +364,33 @@ export const verifyEmail = async (req: Request, res: Response) => {
   }
 };
 
+// Stores a fresh one-time code for the user and emails it.
+const sendNewVerificationCode = async (user: { id: string; email: string }) => {
+  const { newOtp, otpExpiration } = generateOtp();
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      otp: newOtp,
+      otpExpiration,
+    },
+  });
+
+  const subject = "New OTP for Email Verification";
+  const text = `Your new OTP for email verification is: ${newOtp}`;
+  const html = renderOtpEmailTemplate({
+    title: "Your new verification code",
+    summary: "A fresh verification code was requested for your Crysta account.",
+    otp: newOtp,
+    action: {
+      label: "Continue verification",
+      url: process.env.FRONTEND_URL || "http://localhost:5173",
+    },
+  });
+
+  await sendEmail(user.email, subject, text, html);
+};
+
 // Request new Otp
 export const requestNewOTP = async (req: Request, res: Response) => {
   const { email } = req.body;
@@ -367,29 +405,7 @@ export const requestNewOTP = async (req: Request, res: Response) => {
       });
     }
 
-    const { newOtp, otpExpiration } = generateOtp();
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        otp: newOtp,
-        otpExpiration,
-      },
-    });
-
-    const subject = "New OTP for Email Verification";
-    const text = `Your new OTP for email verification is: ${newOtp}`;
-    const html = renderOtpEmailTemplate({
-      title: "Your new verification code",
-      summary: "A fresh verification code was requested for your Crysta account.",
-      otp: newOtp,
-      action: {
-        label: "Continue verification",
-        url: process.env.FRONTEND_URL || "http://localhost:5173",
-      },
-    });
-
-    await sendEmail(user.email, subject, text, html);
+    await sendNewVerificationCode(user);
 
     return res.status(200).json({
       success: true,
