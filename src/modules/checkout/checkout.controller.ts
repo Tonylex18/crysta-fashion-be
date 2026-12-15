@@ -29,6 +29,13 @@ type CheckoutItemSnapshot = {
 
 const toApiStatus = (status: string) => status.toLowerCase();
 
+// Flash-sale discounts are applied once, in each line's price_kobo, so items_subtotal_kobo is
+// already what the customer pays for the items. discounts_total_kobo only records the savings
+// for display and must never be subtracted again.
+const computeGrandTotalKobo = (
+	pricing: Pick<PricingSnapshot, "items_subtotal_kobo" | "shipping_fee_kobo" | "tax_kobo">
+) => pricing.items_subtotal_kobo + pricing.shipping_fee_kobo + pricing.tax_kobo;
+
 const mapPricingSnapshot = (pricing: any): PricingSnapshot => ({
 	items_subtotal_kobo: pricing.itemsSubtotalKobo,
 	discounts_total_kobo: pricing.discountsTotalKobo,
@@ -94,6 +101,7 @@ const buildCartSnapshot = async (userId: string) => {
 	);
 
 	const shippingFee = await getDefaultShippingFee();
+	const taxKobo = 0;
 
 	return {
 		cart,
@@ -102,8 +110,12 @@ const buildCartSnapshot = async (userId: string) => {
 			items_subtotal_kobo: subtotal,
 			discounts_total_kobo: discountsTotalKobo,
 			shipping_fee_kobo: shippingFee,
-			tax_kobo: 0,
-			grand_total_kobo: subtotal + shippingFee,
+			tax_kobo: taxKobo,
+			grand_total_kobo: computeGrandTotalKobo({
+				items_subtotal_kobo: subtotal,
+				shipping_fee_kobo: shippingFee,
+				tax_kobo: taxKobo,
+			}),
 		},
 	};
 };
@@ -268,8 +280,7 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 		const pricingSnapshot: PricingSnapshot = {
 			...pricing,
 			shipping_fee_kobo: shippingFee,
-			grand_total_kobo:
-				pricing.items_subtotal_kobo - pricing.discounts_total_kobo + shippingFee + pricing.tax_kobo,
+			grand_total_kobo: computeGrandTotalKobo({ ...pricing, shipping_fee_kobo: shippingFee }),
 		};
 
 		const updatedCheckout = await prisma.checkout.update({
@@ -402,13 +413,7 @@ export const selectShippingOption = async (req: Request, res: Response) => {
 			shipping_fee_kobo: shippingFee,
 		};
 
-		const grandTotal =
-			pricingSnapshot.items_subtotal_kobo -
-			pricingSnapshot.discounts_total_kobo +
-			pricingSnapshot.shipping_fee_kobo +
-			pricingSnapshot.tax_kobo;
-
-		pricingSnapshot.grand_total_kobo = grandTotal;
+		pricingSnapshot.grand_total_kobo = computeGrandTotalKobo(pricingSnapshot);
 
 		const updatedCheckout = await prisma.checkout.update({
 			where: { id: checkout.id },
