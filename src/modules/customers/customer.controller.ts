@@ -715,10 +715,11 @@ export const getDeliveryInformation = async (req: Request, res: Response) => {
       where: { userId },
     });
 
+    // Having no saved delivery details yet is a normal state, not an error.
     if (!deliveryInfo) {
-      return res.status(404).json({
-        success: false,
-        message: "No delivery information found",
+      return res.status(200).json({
+        success: true,
+        data: null,
       });
     }
 
