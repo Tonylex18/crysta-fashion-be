@@ -112,7 +112,8 @@ export const addCartItem = async (req: Request, res: Response) => {
 
 		await prisma.$transaction(async (tx: any) => {
 			const product = await tx.product.findUnique({ where: { id: product_id } });
-			if (!product) {
+			// Hidden (inactive) products can't be bought: answer as if they don't exist.
+			if (!product || !product.isActive) {
 				throw new Error("PRODUCT_NOT_FOUND");
 			}
 
@@ -200,6 +201,9 @@ export const updateCartItem = async (req: Request, res: Response) => {
 			if (!product) {
 				throw new Error("PRODUCT_NOT_FOUND");
 			}
+			if (!product.isActive) {
+				throw new Error("PRODUCT_UNAVAILABLE");
+			}
 			if (product.stock < parsedQuantity) {
 				throw new Error("INSUFFICIENT_STOCK");
 			}
@@ -221,6 +225,9 @@ export const updateCartItem = async (req: Request, res: Response) => {
 		}
 		if (error.message === "PRODUCT_NOT_FOUND") {
 			return res.status(404).json({ message: "Product not found" });
+		}
+		if (error.message === "PRODUCT_UNAVAILABLE") {
+			return res.status(400).json({ message: "This product is no longer available. Remove it from your cart." });
 		}
 		if (error.message === "INSUFFICIENT_STOCK") {
 			return res.status(400).json({ message: "Insufficient stock" });

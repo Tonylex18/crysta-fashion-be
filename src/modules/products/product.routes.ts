@@ -24,7 +24,7 @@ ProductRoutes.post('/add-product', authenticate, authorizeRoles([Role.ADMIN]),  
     { name: 'images', maxCount: 10 }, ]),
    productRoutes.addProduct);
 ProductRoutes.get('/get-products', optionalAuthenticate, productRoutes.getAllProducts);
-ProductRoutes.get('/get-single-product/:id', productRoutes.getProductById);
+ProductRoutes.get('/get-single-product/:id', optionalAuthenticate, productRoutes.getProductById);
 ProductRoutes.put('/update-product/:id', authenticate, authorizeRoles([Role.ADMIN]),  multer.uploadFiles.fields([ { name: 'image_url', maxCount: 1 },
     { name: 'images', maxCount: 10 }, ]), productRoutes.updateProduct);
 ProductRoutes.patch('/update-stock/:id/stock', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.updateStock);

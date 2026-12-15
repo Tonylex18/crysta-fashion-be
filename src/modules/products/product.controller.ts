@@ -457,7 +457,8 @@ export const getProductById = async (req: Request, res: Response) => {
       });
     }
 
-    if (!product) {
+    // Hidden (inactive) products are only visible to admins.
+    if (!product || (!product.isActive && !isAdminRequest(req))) {
       return res.status(404).json({
         success: false,
         message: "Product not found",

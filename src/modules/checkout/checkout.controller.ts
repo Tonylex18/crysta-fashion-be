@@ -69,6 +69,9 @@ const buildCartSnapshot = async (userId: string) => {
 		if (!product) {
 			throw new Error("Product no longer exist!");
 		}
+		if (!product.isActive) {
+			throw new Error(`${product.name} is no longer available. Remove it from your cart to continue.`);
+		}
 		if (product.stock < item.quantity) {
 			throw new Error(`Insufficient stock for ${product.name}`);
 		}
@@ -494,6 +497,17 @@ export const initializePayment = async (req: Request, res: Response) => {
 
 		if (checkout.cartUpdatedAt && cart.updatedAt.getTime() !== checkout.cartUpdatedAt.getTime()) {
 			return res.status(409).json({ message: "Cart changed. Please reprice checkout." });
+		}
+
+		// A product may have been hidden after the checkout was priced (the cart itself is unchanged).
+		const hiddenItem = await prisma.cartItem.findFirst({
+			where: { cartId: cart.id, product: { isActive: false } },
+			select: { product: { select: { name: true } } },
+		});
+		if (hiddenItem) {
+			return res.status(400).json({
+				message: `${hiddenItem.product.name} is no longer available. Remove it from your cart to continue.`,
+			});
 		}
 
 		if (
