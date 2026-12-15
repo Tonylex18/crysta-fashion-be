@@ -61,7 +61,7 @@ const normalizePaymentStatus = (status?: PaymentStatus | null) => {
 	return status ? String(status).toLowerCase() : undefined;
 };
 
-const mapOrder = (order: any) => {
+export const mapOrder = (order: any) => {
 	return {
 		_id: order.id,
 		id: order.id,

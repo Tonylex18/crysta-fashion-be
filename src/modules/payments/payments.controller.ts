@@ -6,6 +6,7 @@ import logger from "../../utils/logging";
 import { OrderStatus, PaymentProvider, PaymentStatus, CheckoutStatus, RefundStatus } from "../../generated/prisma/client";
 import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
 import { notifyLowStockProducts, sendOrderConfirmationEmail } from "../notifications/automation.service";
+import { mapOrder } from "../customers/order.controller";
 
 const verifyPaystackSignature = (rawBody: Buffer, signature: string | string[] | undefined) => {
 	const secret = process.env.PAYSTACK_SECRET_KEY;
@@ -405,7 +406,7 @@ export const verifyPayment = async (req: Request, res: Response) => {
 			include: { items: true, address: true, totals: true, payment: true },
 		});
 		if (existingOrder) {
-			return res.status(200).json({ status: "success", order: existingOrder });
+			return res.status(200).json({ status: "success", order: mapOrder(existingOrder) });
 		}
 
 		const checkout = await prisma.checkout.findFirst({
@@ -448,7 +449,7 @@ export const verifyPayment = async (req: Request, res: Response) => {
 			return res.status(202).json({ status: "processing" });
 		}
 
-		return res.status(200).json({ status: "success", order });
+		return res.status(200).json({ status: "success", order: mapOrder(order) });
 	} catch (error: any) {
 		logger.errors.error(`Paystack verify error: ${error.message}`);
 		return res.status(500).json({ message: "Failed to verify payment" });
