@@ -9,9 +9,10 @@ import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
 import { issueSession, refreshSession, signOutSession } from "../../utils/auth-session";
 import { REAUTH_TTL_SECONDS, signReauthGrant } from "../../shared/middleware/require-reauth";
+import { clearFailedLogins, isLoginLocked, loginLockedBody, recordFailedLogin } from "../../utils/login-guard";
 
 const sanitizeUser = (user: any) => {
-  const { password, passwordHash, otp, otpExpiration, tokenVersion, ...safe } = user;
+  const { password, passwordHash, otp, otpExpiration, tokenVersion, failedLoginCount, loginLockedUntil, ...safe } = user;
   return safe;
 };
 
@@ -37,11 +38,18 @@ export const AdminLogin = async (req: Request, res: Response) => {
     }
 
     const user = await prisma.user.findUnique({ where: { email } });
+    if (user && isLoginLocked(user)) {
+      return res.status(429).json(loginLockedBody);
+    }
     const isPasswordMatch = await comparePasswords(password, user?.password || DUMMY_PASSWORD_HASH);
 
     if (!user || !isPasswordMatch || user.role !== Role.ADMIN) {
+      if (user && !isPasswordMatch) {
+        await recordFailedLogin(user.id);
+      }
       return res.status(401).json(INVALID_ADMIN_LOGIN);
     }
+    await clearFailedLogins(user);
 
     // Only reached with the right admin password, so it reveals nothing to a guesser.
     if (!user.isEmailVerified) {
@@ -276,12 +284,20 @@ export const adminReauth = async (req: Request, res: Response) => {
 
     const user = await prisma.user.findUnique({
       where: { id: req.user.id },
-      select: { id: true, role: true, password: true },
+      select: { id: true, role: true, password: true, failedLoginCount: true, loginLockedUntil: true },
     });
+    if (user && isLoginLocked(user)) {
+      return res.status(429).json(loginLockedBody);
+    }
     const isMatch = user ? await comparePasswords(password, user.password) : false;
     if (!user || user.role !== Role.ADMIN || !isMatch) {
+      // Wrong passwords here count toward the same lockout as sign-in, so a stolen session can't guess the password.
+      if (user && !isMatch) {
+        await recordFailedLogin(user.id);
+      }
       return res.status(401).json({ success: false, message: "Incorrect password" });
     }
+    await clearFailedLogins(user);
 
     return res.status(200).json({
       success: true,

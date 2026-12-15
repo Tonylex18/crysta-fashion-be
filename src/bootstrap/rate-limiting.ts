@@ -1,5 +1,6 @@
 import { Application, Request } from "express";
 import { rateLimit, Options } from "express-rate-limit";
+import { LOGIN_LOCK_MINUTES, LOGIN_MAX_FAILURES, loginLockedBody } from "../utils/login-guard";
 
 const MINUTE = 60 * 1000;
 const isProduction = process.env.NODE_ENV === "production";
@@ -31,6 +32,21 @@ const authLimiter = rateLimit({
 	limit: limitFor(20, 200),
 	skipSuccessfulRequests: true,
 	message: message("Too many authentication attempts, please try again later."),
+});
+
+// Password logins, per email, so guesses spread across many IPs are still capped. Failed attempts
+// only. Same limits and answer as the account lockout, and it applies to addresses with no account
+// too, so the 429 doesn't reveal whether an account exists. Shared by the customer and admin logins.
+const loginEmailLimiter = rateLimit({
+	...baseOptions,
+	windowMs: LOGIN_LOCK_MINUTES * MINUTE,
+	limit: LOGIN_MAX_FAILURES,
+	skipSuccessfulRequests: true,
+	keyGenerator: (req: Request) => {
+		const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+		return `login-email:${email}`;
+	},
+	message: loginLockedBody,
 });
 
 // OTP verify/resend, per IP.
@@ -75,6 +91,10 @@ const handleRateLimiting = (app: Application) => {
 		"/api/admin/auth/reauth",
 	]) {
 		app.use(path, authLimiter);
+	}
+
+	for (const path of ["/api/user/login", "/api/admin/admin-login"]) {
+		app.use(path, loginEmailLimiter);
 	}
 
 	for (const path of [

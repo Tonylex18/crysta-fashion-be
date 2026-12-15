@@ -6,6 +6,7 @@ import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
 import { prisma } from "../../utils/prisma";
+import { clearFailedLogins, isLoginLocked, loginLockedBody, recordFailedLogin } from "../../utils/login-guard";
 import { issueSession, refreshSession, revokeSessions, signOutSession } from "../../utils/auth-session";
 import { EMAIL_NOT_VERIFIED_CODE, emailNotVerifiedBody } from "../../shared/middleware/require-verified-email";
 import type { Prisma } from "../../generated/prisma/client";
@@ -133,13 +134,19 @@ export const UserLogin = async (req: Request, res: Response) => {
       });
     }
 
+    if (isLoginLocked(user)) {
+      return res.status(429).json(loginLockedBody);
+    }
+
     const isPasswordMatch = await comparePasswords(password, user.password);
     if (!isPasswordMatch) {
+      await recordFailedLogin(user.id);
       return res.status(401).json({
         success: false,
         message: "Invalid credentials",
       });
     }
+    await clearFailedLogins(user);
 
     // Checked after the password so only the account owner learns it is unverified.
     if (!user.isEmailVerified) {
@@ -148,7 +155,16 @@ export const UserLogin = async (req: Request, res: Response) => {
 
     const session = await issueSession(res, user, "user");
 
-    const { password: _password, passwordHash: _passwordHash, otp, otpExpiration, tokenVersion, ...safeUser } = user;
+    const {
+      password: _password,
+      passwordHash: _passwordHash,
+      otp,
+      otpExpiration,
+      tokenVersion,
+      failedLoginCount: _failedLoginCount,
+      loginLockedUntil: _loginLockedUntil,
+      ...safeUser
+    } = user;
 
     return res.status(200).json({
       success: true,
@@ -243,6 +259,8 @@ export const UserSignUP = async (req: Request, res: Response) => {
       otp: _otp,
       otpExpiration: _otpExpiration,
       tokenVersion: _tokenVersion,
+      failedLoginCount: _failedLoginCount,
+      loginLockedUntil: _loginLockedUntil,
       ...safeUser
     } = newUser;
 
@@ -309,6 +327,8 @@ export const verifyEmail = async (req: Request, res: Response) => {
         otp: _otp,
         otpExpiration: _otpExpiration,
         tokenVersion: _tokenVersion,
+        failedLoginCount: _failedLoginCount,
+        loginLockedUntil: _loginLockedUntil,
         ...safeUser
       } = verifiedUser;
 
