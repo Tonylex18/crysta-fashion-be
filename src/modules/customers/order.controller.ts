@@ -288,6 +288,16 @@ const parsePaymentStatus = (value: string) => {
 	return allowed.has(normalized as PaymentStatus) ? (normalized as PaymentStatus) : null;
 };
 
+// Set only by the Paystack webhook/verify and the refund service, never by hand. A payment in one of
+// these states is also locked, so an admin can't hide a paid or refunded order by marking it failed.
+const SYSTEM_PAYMENT_STATUSES = new Set<PaymentStatus>([
+	PaymentStatus.SUCCESS,
+	PaymentStatus.REFUND_PENDING,
+	PaymentStatus.REFUNDED,
+	PaymentStatus.REFUND_FAILED,
+	PaymentStatus.FAILED_FULFILLMENT,
+]);
+
 export const updateOrderStatus = async (req: Request, res: Response) => {
 	try {
 		const role = req.user?.role;
@@ -355,6 +365,11 @@ export const updatePaymentStatus = async (req: Request, res: Response) => {
 		if (!parsed) {
 			return res.status(400).json({ message: "Invalid payment status value" });
 		}
+		if (SYSTEM_PAYMENT_STATUSES.has(parsed)) {
+			return res.status(400).json({
+				message: "Paid and refund statuses are set by Paystack and the refund service, not by hand",
+			});
+		}
 
 		const existingOrder = await prisma.order.findUnique({
 			where: { id },
@@ -363,10 +378,27 @@ export const updatePaymentStatus = async (req: Request, res: Response) => {
 		if (!existingOrder) {
 			return res.status(404).json({ message: "Order not found" });
 		}
+		if (!existingOrder.payment) {
+			return res.status(409).json({ message: "This order has no payment record" });
+		}
+		const currentPaymentStatus = existingOrder.payment.status;
+		if (SYSTEM_PAYMENT_STATUSES.has(currentPaymentStatus)) {
+			return res.status(409).json({
+				message: "This payment was settled by Paystack and can't be changed by hand",
+			});
+		}
 
-		const order = await prisma.order.update({
+		// Only update if nobody changed it meanwhile (e.g. the webhook marking it paid).
+		const { count } = await prisma.orderPayment.updateMany({
+			where: { id: existingOrder.payment.id, status: currentPaymentStatus },
+			data: { status: parsed },
+		});
+		if (count === 0) {
+			return res.status(409).json({ message: "Payment status changed meanwhile; reload and try again" });
+		}
+
+		const order = await prisma.order.findUniqueOrThrow({
 			where: { id },
-			data: { payment: { update: { status: parsed } } },
 			include: orderInclude,
 		});
 
