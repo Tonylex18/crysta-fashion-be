@@ -84,8 +84,27 @@ model User {
   adminNotificationPreference AdminNotificationPreference?
   adminNotifications AdminNotification[]
   contactMessages   ContactMessage[]
+  refreshTokens     RefreshToken[]
 
   @@index([email])
+}
+
+// One row per issued refresh token. Only a SHA-256 hash of the token is stored.
+// Tokens from the same sign-in share a familyId; reusing a rotated token revokes the family.
+model RefreshToken {
+  id        String    @id @default(uuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  familyId  String
+  audience  String
+  tokenHash String    @unique
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+  rotatedAt DateTime?
+  revokedAt DateTime?
+
+  @@index([userId])
+  @@index([familyId])
 }
 
 model Address {

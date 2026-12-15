@@ -11,6 +11,8 @@ declare global {
                 id: string;
                 role: Role;
                 email: string;
+                /** Session (refresh-token family) the access token was issued for. */
+                sid?: string;
             };
         }
     }
@@ -58,7 +60,8 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
         req.user = {
             id: decoded.id,
             role: normalizedRole as Role,
-            email: decoded.email
+            email: decoded.email,
+            sid: typeof decoded.sid === 'string' ? decoded.sid : undefined,
         };
 
 

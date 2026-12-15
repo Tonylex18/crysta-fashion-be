@@ -7,7 +7,8 @@ import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
-import { clearSession, issueSession, refreshSession, revokeSessions } from "../../utils/auth-session";
+import { issueSession, refreshSession, signOutSession } from "../../utils/auth-session";
+import { REAUTH_TTL_SECONDS, signReauthGrant } from "../../shared/middleware/require-reauth";
 
 const sanitizeUser = (user: any) => {
   const { password, passwordHash, otp, otpExpiration, tokenVersion, ...safe } = user;
@@ -56,7 +57,7 @@ export const AdminLogin = async (req: Request, res: Response) => {
       });
     }
 
-    const session = issueSession(res, user, "admin");
+    const session = await issueSession(res, user, "admin");
 
     return res.status(200).json({
       success: true,
@@ -261,33 +262,41 @@ export const requestNewOTP = async (req: Request, res: Response) => {
   }
 };
 
-// Refresh token: exchanges a valid admin refresh token (cookie or body) for a new token pair
+// POST /api/admin/auth/refresh: rotates the admin refresh cookie, returns a new access token
 export const refreshToken = refreshSession("admin");
 
-// Admin signout
-export const adminSignout = async (req: Request, res: Response) => {
+// POST /api/admin/auth/signout: ends this admin session (its refresh-token family)
+export const adminSignout = signOutSession("admin");
+
+// POST /api/admin/auth/reauth: confirms the admin's password and returns a short-lived
+// grant for sensitive actions, bound to this admin and this session.
+export const adminReauth = async (req: Request, res: Response) => {
   try {
-    if (!req.user?.id) {
-      return res.status(401).json({
-        success: false,
-        message: "Aunthentication required",
-      });
+    const { password } = req.body ?? {};
+    if (!req.user?.id || !req.user.sid) {
+      return res.status(401).json({ success: false, message: "Please sign in again" });
+    }
+    if (typeof password !== "string" || !password) {
+      return res.status(400).json({ success: false, message: "Password is required" });
     }
 
-    await revokeSessions(req.user.id);
-    clearSession(res, "admin");
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { id: true, role: true, password: true },
+    });
+    const isMatch = user ? await comparePasswords(password, user.password) : false;
+    if (!user || user.role !== Role.ADMIN || !isMatch) {
+      return res.status(401).json({ success: false, message: "Incorrect password" });
+    }
 
     return res.status(200).json({
       success: true,
-      message: "Signed out successfully",
+      reauthToken: signReauthGrant(user.id, req.user.sid),
+      expiresIn: REAUTH_TTL_SECONDS,
     });
   } catch (error: any) {
-    console.error("Admin signout error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "An error occurred while signing out",
-      error: error.message,
-    });
+    console.error("Admin reauth error:", error?.message);
+    return res.status(500).json({ success: false, message: "An error occurred confirming your password" });
   }
 };
 
@@ -298,4 +307,5 @@ export const adminController = {
   requestNewOTP,
   refreshToken,
   adminSignout,
+  adminReauth,
 };

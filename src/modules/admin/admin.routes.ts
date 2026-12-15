@@ -3,6 +3,8 @@ import { adminController } from "./admin.controller"
 import { authenticate } from "../../shared/middleware/authenticate";
 import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
 import { Role } from "../../shared/enums/user-role.enum";
+import { requireTrustedOrigin } from "../../utils/auth-session";
+import { requireReauth } from "../../shared/middleware/require-reauth";
 import {
   getAdminProfile,
   getNotificationPreferences,
@@ -15,17 +17,21 @@ import {
 const adminRoutes = express.Router()
 
 // Only an authenticated ADMIN can create another admin. Bootstrap the first admin with `npm run create-admin`.
-adminRoutes.post('/admin-signup', authenticate, authorizeRoles([Role.ADMIN]), adminController.AdminSignUP)
+adminRoutes.post('/admin-signup', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, adminController.AdminSignUP)
 adminRoutes.post('/admin-login', adminController.AdminLogin)
 adminRoutes.post('/verify-admin-mail', adminController.verifyEmail)
 adminRoutes.post('/request-new-otp', adminController.requestNewOTP)
-adminRoutes.post('/refresh-token', adminController.refreshToken)
 adminRoutes.get('/profile', authenticate, authorizeRoles([Role.ADMIN]), getAdminProfile)
 adminRoutes.get('/notifications', authenticate, authorizeRoles([Role.ADMIN]), getNotifications)
 adminRoutes.post('/notifications/read-all', authenticate, authorizeRoles([Role.ADMIN]), readAllNotifications)
 adminRoutes.post('/notifications/:id/read', authenticate, authorizeRoles([Role.ADMIN]), readNotification)
 adminRoutes.get('/notification-preferences', authenticate, authorizeRoles([Role.ADMIN]), getNotificationPreferences)
 adminRoutes.put('/notification-preferences', authenticate, authorizeRoles([Role.ADMIN]), saveNotificationPreferences)
-adminRoutes.post('/admin-signout', authenticate, authorizeRoles([Role.ADMIN]), adminController.adminSignout)
+
+// Cookie routes (the refresh cookie is scoped to /api/admin/auth). SameSite=Strict plus an Origin check.
+adminRoutes.post('/auth/refresh', requireTrustedOrigin, adminController.refreshToken)
+adminRoutes.post('/auth/signout', requireTrustedOrigin, adminController.adminSignout)
+// Step-up: confirm the password to get a short-lived grant for sensitive actions.
+adminRoutes.post('/auth/reauth', requireTrustedOrigin, authenticate, authorizeRoles([Role.ADMIN]), adminController.adminReauth)
 
 export default adminRoutes;

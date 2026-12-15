@@ -4,6 +4,7 @@ import multer from '../../utils/multer/multer';
 import { authenticate } from '../../shared/middleware/authenticate';
 import { authorizeRoles } from '../../shared/middleware/auth-user-roles.middleware';
 import { Role } from '../../shared/enums/user-role.enum';
+import { requireReauth } from "../../shared/middleware/require-reauth";
 
 
 const ProductRoutes = express.Router();
@@ -17,7 +18,7 @@ ProductRoutes.get('/out-of-stock', authenticate, authorizeRoles([Role.ADMIN]), p
 ProductRoutes.get('/search-products', productRoutes.searchProducts);
 ProductRoutes.get('/category/:categoryId', productRoutes.getProductsByCategory);
 ProductRoutes.patch('/bulk/update', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.bulkUpdateProducts);
-ProductRoutes.delete('/bulk/delete', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.bulkDeleteProducts);
+ProductRoutes.delete('/bulk/delete', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, productRoutes.bulkDeleteProducts);
 ProductRoutes.post('/add-product', authenticate, authorizeRoles([Role.ADMIN]),  multer.uploadFiles.fields([ { name: 'image_url', maxCount: 1 },
     { name: 'images', maxCount: 10 }, ]),
    productRoutes.addProduct);
@@ -28,6 +29,6 @@ ProductRoutes.put('/update-product/:id', authenticate, authorizeRoles([Role.ADMI
 ProductRoutes.patch('/update-stock/:id/stock', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.updateStock);
 ProductRoutes.patch('/activate-product/:id', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.activateProduct);
 ProductRoutes.patch('/deactivate-product/:id', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.deactivateProduct);
-ProductRoutes.delete('/delete-product/:id', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.deleteProduct);
+ProductRoutes.delete('/delete-product/:id', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, productRoutes.deleteProduct);
 
 export default ProductRoutes;

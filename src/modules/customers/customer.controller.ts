@@ -6,7 +6,7 @@ import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
 import { prisma } from "../../utils/prisma";
-import { clearSession, issueSession, refreshSession, revokeSessions } from "../../utils/auth-session";
+import { issueSession, refreshSession, revokeSessions, signOutSession } from "../../utils/auth-session";
 import { EMAIL_NOT_VERIFIED_CODE, emailNotVerifiedBody } from "../../shared/middleware/require-verified-email";
 import type { Prisma } from "../../generated/prisma/client";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
@@ -146,7 +146,7 @@ export const UserLogin = async (req: Request, res: Response) => {
       return res.status(403).json(emailNotVerifiedBody(user.email));
     }
 
-    const session = issueSession(res, user, "user");
+    const session = await issueSession(res, user, "user");
 
     const { password: _password, passwordHash: _passwordHash, otp, otpExpiration, tokenVersion, ...safeUser } = user;
 
@@ -302,7 +302,7 @@ export const verifyEmail = async (req: Request, res: Response) => {
       });
 
       // Verification is what signs a new customer in.
-      const session = issueSession(res, verifiedUser, "user");
+      const session = await issueSession(res, verifiedUser, "user");
       const {
         password: _password,
         passwordHash: _passwordHash,
@@ -569,12 +569,12 @@ export const updateUserPassword = async (req: Request, res: Response) => {
       data: {
         password: hashedPassword,
         passwordHash: hashedPassword,
-        tokenVersion: { increment: 1 },
       },
     });
 
-    // Bumping tokenVersion signs out every other device; re-issue a session for this one.
-    const session = issueSession(res, { ...user, tokenVersion: user.tokenVersion + 1 }, "user");
+    // A password change signs out every device, then starts a fresh session for this one.
+    await revokeSessions(userId);
+    const session = await issueSession(res, user, "user");
 
     return res.status(200).json({
       success: true,
@@ -591,22 +591,11 @@ export const updateUserPassword = async (req: Request, res: Response) => {
   }
 };
 
-// Refresh token: exchanges a valid refresh token (cookie or body) for a new token pair
+// POST /api/user/auth/refresh: rotates the refresh cookie and returns a new access token
 export const refreshToken = refreshSession("user");
 
-// Sign out: revokes every refresh token for this user and clears the cookie
-export const userSignout = async (req: Request, res: Response) => {
-  try {
-    if (req.user?.id) {
-      await revokeSessions(req.user.id);
-    }
-    clearSession(res, "user");
-    return res.status(200).json({ success: true, message: "Signed out successfully" });
-  } catch (error: any) {
-    console.error("Signout error:", error?.message);
-    return res.status(500).json({ success: false, message: "An error occurred while signing out" });
-  }
-};
+// POST /api/user/auth/signout: ends this session (its refresh-token family) and clears the cookie
+export const userSignout = signOutSession("user");
 
 // Delivery Information
 export const addDeliveryInformation = async (req: Request, res: Response) => {

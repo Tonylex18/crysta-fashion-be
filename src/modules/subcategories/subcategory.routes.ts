@@ -4,6 +4,7 @@ import { createSubcategory, deleteSubcategory, getAllSubcategories } from "./sub
 import multer from "../../utils/multer/multer";
 import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
 import { Role } from "../../shared/enums/user-role.enum";
+import { requireReauth } from "../../shared/middleware/require-reauth";
 
 const subcategoryRoutes = express.Router();
 
@@ -15,6 +16,6 @@ subcategoryRoutes.post(
   multer.upload.single("image_url"),
   createSubcategory
 );
-subcategoryRoutes.delete("/delete-subcategory/:id", authenticate, authorizeRoles([Role.ADMIN]), deleteSubcategory);
+subcategoryRoutes.delete("/delete-subcategory/:id", authenticate, authorizeRoles([Role.ADMIN]), requireReauth, deleteSubcategory);
 
 export default subcategoryRoutes;

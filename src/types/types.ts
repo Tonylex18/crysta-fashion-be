@@ -8,6 +8,7 @@ declare global {
         id: string;
         role: Role;
         email: string;
+        sid?: string;
       };
       rawBody?: Buffer;
     }

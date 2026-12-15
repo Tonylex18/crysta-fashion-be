@@ -68,10 +68,11 @@ const handleRateLimiting = (app: Application) => {
 	for (const path of [
 		"/api/user/login",
 		"/api/user/sign-up",
-		"/api/user/refresh-token",
+		"/api/user/auth/refresh",
 		"/api/admin/admin-login",
 		"/api/admin/admin-signup",
-		"/api/admin/refresh-token",
+		"/api/admin/auth/refresh",
+		"/api/admin/auth/reauth",
 	]) {
 		app.use(path, authLimiter);
 	}
