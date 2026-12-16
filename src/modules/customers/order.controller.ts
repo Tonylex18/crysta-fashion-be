@@ -4,6 +4,7 @@ import { Role } from "../../shared/enums/user-role.enum";
 import { OrderStatus, PaymentStatus, RefundStatus } from "../../generated/prisma/client";
 import { reconcileRefundStatus, refundViaPaystack } from "../payments/refund.service";
 import { sendOrderStatusEmail, sendPaymentStatusEmail } from "../notifications/automation.service";
+import { getStoreOrderStats } from "./customer-stats";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -251,17 +252,17 @@ export const listOrders = async (req: Request, res: Response) => {
 		});
 
 		const syncResults = await Promise.all(orders.map((order: any) => syncOrderRefundIfNeeded(order)));
-		if (syncResults.some(Boolean)) {
-			const refreshedOrders = await prisma.order.findMany({
+		const latestOrders = syncResults.some(Boolean)
+			? await prisma.order.findMany({
 				where: role === Role.ADMIN ? {} : { userId },
 				orderBy: { createdAt: "desc" },
 				include: orderInclude,
-			});
+			  })
+			: orders;
 
-			return res.status(200).json({ orders: refreshedOrders.map(mapOrder) });
-		}
-
-		return res.status(200).json({ orders: orders.map(mapOrder) });
+		// Admins also get the store-wide figures for the dashboard, computed like the customer list.
+		const summary = role === Role.ADMIN ? await getStoreOrderStats() : undefined;
+		return res.status(200).json({ orders: latestOrders.map(mapOrder), ...(summary && { summary }) });
 	} catch (error: any) {
 		return res.status(500).json({ message: error.message || "Failed to fetch orders" });
 	}

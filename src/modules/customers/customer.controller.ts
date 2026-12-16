@@ -12,6 +12,7 @@ import { EMAIL_NOT_VERIFIED_CODE, emailNotVerifiedBody } from "../../shared/midd
 import type { Prisma } from "../../generated/prisma/client";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { subscribeEmailToNewsletter } from "../notifications/automation.service";
+import { EMPTY_ORDER_STATS, getCustomerOrderStats } from "./customer-stats";
 
 const normalizeDeliveryField = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -444,16 +445,18 @@ export const getAllUsers = async (_req: Request, res: Response) => {
       });
     }
 
+    // Order count, total spent and average order value (kobo) for every listed user, in one query.
+    const stats = await getCustomerOrderStats(users.map((user) => user.id));
+
     return res.status(200).json({
       success: true,
-      data: users,
+      data: users.map((user) => ({ ...user, ...(stats.get(user.id) ?? EMPTY_ORDER_STATS) })),
     });
   } catch (error: any) {
     console.error("Error fetching user:", error);
     return res.status(500).json({
       success: false,
       message: "An error occurred while fetching user",
-      error: error.message,
     });
   }
 };
@@ -484,16 +487,17 @@ export const getaUser = async (req: Request, res: Response) => {
       });
     }
 
+    const stats = await getCustomerOrderStats([user.id]);
+
     return res.status(200).json({
       success: true,
-      data: user,
+      data: { ...user, ...(stats.get(user.id) ?? EMPTY_ORDER_STATS) },
     });
   } catch (error: any) {
     console.error("Error fetching user:", error);
     return res.status(500).json({
       success: false,
       message: "An error occurred while fetching the user",
-      error: error.message,
     });
   }
 };
