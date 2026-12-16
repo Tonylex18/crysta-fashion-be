@@ -7,7 +7,7 @@ import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
-import { issueSession, refreshSession, signOutSession } from "../../utils/auth-session";
+import { issueSessionWithId, refreshSession, signOutSession } from "../../utils/auth-session";
 import { REAUTH_TTL_SECONDS, signReauthGrant } from "../../shared/middleware/require-reauth";
 import { clearFailedLogins, isLoginLocked, loginLockedBody, recordFailedLogin } from "../../utils/login-guard";
 
@@ -59,13 +59,19 @@ export const AdminLogin = async (req: Request, res: Response) => {
       });
     }
 
-    const session = await issueSession(res, user, "admin");
+    const { session, sessionId } = await issueSessionWithId(res, user, "admin");
 
     return res.status(200).json({
       success: true,
       message: "Login successful",
       ...session,
       user: sanitizeUser(user),
+      // The password was just checked, so the admin gets the same 5-minute re-auth grant
+      // POST /auth/reauth would give. It is bound to this session and only ever returned
+      // here and by /auth/reauth (never by /auth/refresh), so a stolen refresh cookie
+      // can't obtain one.
+      reauthToken: signReauthGrant(user.id, sessionId),
+      reauthExpiresIn: REAUTH_TTL_SECONDS,
     });
   } catch (error: any) {
     console.error("Login error:", error);

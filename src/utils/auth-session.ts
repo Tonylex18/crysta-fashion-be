@@ -101,7 +101,11 @@ const createRefreshToken = async (userId: string, audience: SessionAudience, fam
  * Starts a new session (sign-in): new refresh-token family, cookie set, access token returned.
  * The refresh token is never returned in the body.
  */
-export const issueSession = async (res: Response, user: SessionUser, audience: SessionAudience) => {
+export const issueSession = async (res: Response, user: SessionUser, audience: SessionAudience) =>
+  (await issueSessionWithId(res, user, audience)).session;
+
+/** issueSession, plus the new session id (the refresh-token family) for binding a re-auth grant. */
+export const issueSessionWithId = async (res: Response, user: SessionUser, audience: SessionAudience) => {
   const familyId = crypto.randomUUID();
   const refreshToken = await createRefreshToken(user.id, audience, familyId);
   setRefreshCookie(res, audience, refreshToken);
@@ -111,7 +115,10 @@ export const issueSession = async (res: Response, user: SessionUser, audience: S
     .deleteMany({ where: { userId: user.id, expiresAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) } } })
     .catch(() => undefined);
 
-  return { accessToken: signAccessToken(user, familyId), expiresIn: ACCESS_TOKEN_TTL_SECONDS };
+  return {
+    sessionId: familyId,
+    session: { accessToken: signAccessToken(user, familyId), expiresIn: ACCESS_TOKEN_TTL_SECONDS },
+  };
 };
 
 /** Clears the refresh cookie (and cookies older builds set). */
