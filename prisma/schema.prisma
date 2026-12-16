@@ -64,6 +64,8 @@ model User {
   passwordHash     String
   name             String?
   phone            String?
+  // Set when the customer confirms the SMS code; cleared whenever the number changes.
+  phoneVerifiedAt  DateTime?
   role             UserRole        @default(USER)
   isEmailVerified  Boolean         @default(false)
   otp              Int?

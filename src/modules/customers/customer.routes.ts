@@ -5,9 +5,10 @@ import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middlewa
 import { Role } from "../../shared/enums/user-role.enum";
 import { requireTrustedOrigin } from "../../utils/auth-session";
 import { requireReauth } from "../../shared/middleware/require-reauth";
-import { emailSendGuards } from "../../bootstrap/rate-limiting";
+import { emailSendGuards, passwordCheckLimiter, phoneSendGuards, phoneVerifyGuards } from "../../bootstrap/rate-limiting";
 import { requireTurnstile } from "../../shared/middleware/require-turnstile";
 import { requestPasswordReset, resetPassword } from "./password-reset.controller";
+import { changePhone, loadCustomerPhone, sendPhoneCode, verifyPhoneCode } from "./phone-verification.controller";
 
 const userRoutes = express.Router();
 
@@ -21,6 +22,10 @@ userRoutes.post('/forgot-password', ...emailSendGuards("password_reset"), reques
 userRoutes.post('/reset-password', resetPassword)
 userRoutes.get('/profile', authenticate, userController.getUserProfile)
 userRoutes.put('/update-password', authenticate, userController.updateUserPassword)
+// Phone verification (SMS). Changing the number needs the password and resets verification.
+userRoutes.put('/phone', authenticate, passwordCheckLimiter, changePhone)
+userRoutes.post('/phone/send-code', authenticate, loadCustomerPhone, ...phoneSendGuards, sendPhoneCode)
+userRoutes.post('/phone/verify', authenticate, loadCustomerPhone, ...phoneVerifyGuards, verifyPhoneCode)
 // Cookie routes (the refresh cookie is scoped to /api/user/auth). SameSite=Strict plus an Origin check.
 userRoutes.post('/auth/refresh', requireTrustedOrigin, userController.refreshToken)
 userRoutes.post('/auth/signout', requireTrustedOrigin, userController.userSignout)

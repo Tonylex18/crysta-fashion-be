@@ -13,6 +13,7 @@ import type { Prisma } from "../../generated/prisma/client";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { subscribeEmailToNewsletter } from "../notifications/automation.service";
 import { EMPTY_ORDER_STATS, getCustomerOrderStats } from "./customer-stats";
+import { INVALID_PHONE_MESSAGE, normalizeNigerianPhone } from "../../utils/phone";
 
 const normalizeDeliveryField = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -199,10 +200,19 @@ export const UserSignUP = async (req: Request, res: Response) => {
   try {
     const { name, email, password } = req.body;
 
-    if (!name || !email || !password) {
+    if (!name || !email || !password || !req.body.phone) {
       return res.status(400).json({
         success: false,
         message: "Please provide all data",
+      });
+    }
+
+    // Stored unverified; the customer confirms it by SMS after signing in.
+    const phone = normalizeNigerianPhone(req.body.phone);
+    if (!phone) {
+      return res.status(400).json({
+        success: false,
+        message: INVALID_PHONE_MESSAGE,
       });
     }
 
@@ -235,6 +245,7 @@ export const UserSignUP = async (req: Request, res: Response) => {
       data: {
         name,
         email,
+        phone,
         password: hashedPassword,
         passwordHash: hashedPassword,
         otp,
@@ -516,6 +527,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
         email: true,
         name: true,
         phone: true,
+        phoneVerifiedAt: true,
         role: true,
         isEmailVerified: true,
         createdAt: true,
@@ -530,16 +542,17 @@ export const getUserProfile = async (req: Request, res: Response) => {
       });
     }
 
+    const { phoneVerifiedAt, ...profile } = user;
     return res.status(200).json({
       success: true,
-      user,
+      // phoneVerified drives the storefront's "Verify your phone number" banner.
+      user: { ...profile, phoneVerified: Boolean(phoneVerifiedAt) },
     });
   } catch (error: any) {
     console.error("Get profile error:", error);
     return res.status(500).json({
       success: false,
       message: "An error occurred getting user profile",
-      error: error.message,
     });
   }
 };

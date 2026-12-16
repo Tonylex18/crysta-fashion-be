@@ -1,4 +1,4 @@
-import { Application, Request, RequestHandler } from "express";
+import { Application, Request, RequestHandler, Response } from "express";
 import { rateLimit, Options } from "express-rate-limit";
 import { LOGIN_LOCK_MINUTES, LOGIN_MAX_FAILURES, loginLockedBody } from "../utils/login-guard";
 import { PostgresRateLimitStore } from "../utils/rate-limit-store";
@@ -141,6 +141,87 @@ export const emailSendGuards = (action: TurnstileAction): RequestHandler[] => [
 	recipientDailyLimiter,
 	publicEmailDailyCap,
 ];
+
+// --- Phone verification texts. Each SMS costs money, so the send route is limited per number, per IP
+// and store-wide. These run after loadCustomerPhone, which puts the customer's own number in
+// res.locals.phone, so the per-number limits key on the number that gets the text.
+// RATE_LIMITS_IN_TESTS=1 turns them on under NODE_ENV=test so their own test can check them.
+const smsLimitSkip = (req: Request) =>
+	(isTest && process.env.RATE_LIMITS_IN_TESTS !== "1") || req.method === "OPTIONS";
+const phoneKey = (prefix: string) => (_req: Request, res: Response) => `${prefix}:${String(res.locals.phone ?? "")}`;
+const tooManyTexts = message("Too many codes have been requested. Please try again later.");
+
+const phoneSendIpLimiter = rateLimit({
+	...baseOptions,
+	skip: smsLimitSkip,
+	windowMs: 60 * MINUTE,
+	limit: limitFor(10, 100),
+	store: sharedStore("phone-send-ip"),
+	message: tooManyTexts,
+});
+
+const phoneSendHourlyLimiter = rateLimit({
+	...baseOptions,
+	skip: smsLimitSkip,
+	windowMs: 60 * MINUTE,
+	limit: limitFor(3, 30),
+	keyGenerator: phoneKey("phone-send-hour"),
+	store: sharedStore("phone-send-hour"),
+	message: tooManyTexts,
+});
+
+const phoneSendDailyLimiter = rateLimit({
+	...baseOptions,
+	skip: smsLimitSkip,
+	windowMs: 24 * 60 * MINUTE,
+	limit: limitFor(6, 60),
+	keyGenerator: phoneKey("phone-send-day"),
+	store: sharedStore("phone-send-day"),
+	message: tooManyTexts,
+});
+
+// Store-wide daily cap on verification texts, so many accounts together can't drain the balance.
+const SMS_DAILY_LIMIT = Number(process.env.SMS_DAILY_LIMIT) || 300;
+const smsDailyCap = rateLimit({
+	...baseOptions,
+	skip: smsLimitSkip,
+	windowMs: 24 * 60 * MINUTE,
+	limit: limitFor(SMS_DAILY_LIMIT, 10 * SMS_DAILY_LIMIT),
+	keyGenerator: () => "all",
+	store: sharedStore("sms-day"),
+	handler: (_req, res, _next, options) => {
+		console.error(`SMS daily cap (${options.limit}) reached: phone verification texts are paused.`);
+		res.status(options.statusCode).json(message("We can't send codes right now. Please try again later."));
+	},
+});
+
+// Code checks. Each code also allows only 5 attempts before it's burnt.
+const phoneVerifyIpLimiter = rateLimit({
+	...baseOptions,
+	skip: smsLimitSkip,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(10, 100),
+	store: sharedStore("phone-verify-ip"),
+	message: message("Too many verification attempts, please try again later."),
+});
+
+const phoneVerifyLimiter = rateLimit({
+	...baseOptions,
+	skip: smsLimitSkip,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(10, 100),
+	keyGenerator: phoneKey("phone-verify"),
+	store: sharedStore("phone-verify"),
+	message: message("Too many verification attempts for this number, please try again later."),
+});
+
+/** The sign-in limiter (per IP, failed attempts only), for other routes that check a password. */
+export const passwordCheckLimiter = authLimiter;
+
+/** For POST /api/user/phone/send-code, after loadCustomerPhone. */
+export const phoneSendGuards: RequestHandler[] = [phoneSendIpLimiter, phoneSendHourlyLimiter, phoneSendDailyLimiter, smsDailyCap];
+/** For POST /api/user/phone/verify, after loadCustomerPhone. */
+export const phoneVerifyGuards: RequestHandler[] = [phoneVerifyIpLimiter, phoneVerifyLimiter];
 
 const handleRateLimiting = (app: Application) => {
 	app.use("/api", apiLimiter);
