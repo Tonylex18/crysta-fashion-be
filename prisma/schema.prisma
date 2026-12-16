@@ -63,6 +63,9 @@ model User {
   password         String
   passwordHash     String
   name             String?
+  // Unique among verified numbers only: partial index "User_phone_verified_key", created by hand in
+  // migration 20261216170000_unique_verified_phone. Prisma doesn't model it (7.10.1's migrate diff leaves
+  // it alone), but check any generated migration for a DROP INDEX of it before applying.
   phone            String?
   // Set when the customer confirms the SMS code; cleared whenever the number changes.
   phoneVerifiedAt  DateTime?

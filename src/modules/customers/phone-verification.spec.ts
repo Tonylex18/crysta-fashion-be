@@ -227,6 +227,49 @@ describe("changing the phone number", () => {
 	});
 });
 
+describe("one account per verified number", () => {
+	it("lets unverified duplicates exist, but only one account can verify the number", async () => {
+		const shared = newPhone();
+		const a = await createCustomer(shared);
+		const b = await createCustomer(shared);
+
+		// Both can request codes while nobody has verified it.
+		await sendCode(a);
+		await sendCode(b);
+		const codeB = lastCodeTo(shared)!;
+		const codeA = [...texts].reverse().filter((t) => t.to === shared)[1].text.match(/\b(\d{6})\b/)![1];
+		expect((await verify(a, codeA)).status).toBe(200);
+
+		// B's code was valid, but the number is now verified elsewhere: generic answer, nothing about A.
+		const refused = await verify(b, codeB);
+		expect(refused.status).toBe(409);
+		expect(refused.body.code).toBe("PHONE_UNAVAILABLE");
+		expect(JSON.stringify(refused.body)).not.toContain(a.user.email);
+		expect(await profile(b)).toMatchObject({ phoneVerified: false });
+
+		// No further texts are spent on that number for B.
+		const before = texts.length;
+		expect((await sendCode(b)).status).toBe(409);
+		expect(texts.length).toBe(before);
+
+		// B can still save the number (unverified) and verify a different one.
+		const other = newPhone();
+		expect((await b.as("put", "/api/user/phone").send({ phone: other, password: PASSWORD })).status).toBe(200);
+		await sendCode(b);
+		expect((await verify(b, lastCodeTo(other)!)).status).toBe(200);
+	});
+
+	it("is enforced by the database, not just the route", async () => {
+		const shared = newPhone();
+		const a = await createCustomer(shared);
+		const b = await createCustomer(shared);
+		await prisma.user.update({ where: { id: a.user.id }, data: { phoneVerifiedAt: new Date() } });
+		await expect(
+			prisma.user.updateMany({ where: { id: b.user.id }, data: { phoneVerifiedAt: new Date() } }),
+		).rejects.toMatchObject({ code: "P2002" });
+	});
+});
+
 describe("SMS rate limits (shared database limiter)", () => {
 	it("caps texts per number, not per account", async () => {
 		process.env.RATE_LIMITS_IN_TESTS = "1";

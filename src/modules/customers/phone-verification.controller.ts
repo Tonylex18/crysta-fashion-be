@@ -13,6 +13,15 @@ import { sendSms } from "../../utils/sms/termii";
 const PHONE_CODE_TTL_MINUTES = 10;
 const GENERIC_ERROR = "Something went wrong. Please try again.";
 
+// A verified number belongs to one account (partial unique index on User.phone). Same answer
+// whichever way the conflict is found, and nothing about the other account.
+const phoneUnavailable = (res: Response) =>
+	res.status(409).json({
+		success: false,
+		code: "PHONE_UNAVAILABLE",
+		message: "This number can't be verified on this account. Please use a different number.",
+	});
+
 const signInAgain = (res: Response) => res.status(401).json({ success: false, message: "Please sign in again" });
 
 /**
@@ -37,6 +46,13 @@ export const loadCustomerPhone = async (req: Request, res: Response, next: NextF
 		}
 		if (user.phoneVerifiedAt) {
 			return res.status(409).json({ success: false, code: "PHONE_ALREADY_VERIFIED", message: "Your phone number is already verified." });
+		}
+		// Verified on another account: don't spend a text on a code that can't be used.
+		const takenElsewhere = await prisma.user.count({
+			where: { phone, phoneVerifiedAt: { not: null }, NOT: { id: userId } },
+		});
+		if (takenElsewhere > 0) {
+			return phoneUnavailable(res);
 		}
 
 		res.locals.phone = phone;
@@ -87,11 +103,18 @@ export const verifyPhoneCode = async (req: Request, res: Response) => {
 			return res.status(400).json({ success: false, message: "Invalid or expired code. Request a new one and try again." });
 		}
 
-		// Only if the number is still the one the code was sent to.
-		const updated = await prisma.user.updateMany({
-			where: { id: userId, phone: res.locals.storedPhone },
-			data: { phone, phoneVerifiedAt: new Date() },
-		});
+		// Only if the number is still the one the code was sent to. If another account verified it
+		// meanwhile, the unique index refuses this one.
+		let updated: { count: number };
+		try {
+			updated = await prisma.user.updateMany({
+				where: { id: userId, phone: res.locals.storedPhone },
+				data: { phone, phoneVerifiedAt: new Date() },
+			});
+		} catch (error: any) {
+			if (error?.code === "P2002") return phoneUnavailable(res);
+			throw error;
+		}
 		if (updated.count === 0) {
 			return res.status(409).json({ success: false, message: "Your phone number changed. Request a new code." });
 		}
