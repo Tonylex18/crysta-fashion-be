@@ -4,6 +4,10 @@ import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sal
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+// Every change to the items moves Cart.updatedAt. A checkout records it when it is priced, and
+// refuses to take payment if it has moved since, so changing the cart forces a re-price.
+const touchCart = (db: any, cartId: string) => db.cart.update({ where: { id: cartId }, data: { updatedAt: new Date() } });
+
 const buildCartResponse = async (userId: string) => {
 	const cart = await prisma.cart.findUnique({
 		where: { userId },
@@ -153,6 +157,7 @@ export const addCartItem = async (req: Request, res: Response) => {
 					},
 				});
 			}
+			await touchCart(tx, cart.id);
 		});
 
 		const response = await buildCartResponse(userId);
@@ -212,6 +217,7 @@ export const updateCartItem = async (req: Request, res: Response) => {
 				where: { id: item.id },
 				data: { quantity: parsedQuantity },
 			});
+			await touchCart(tx, cart.id);
 		});
 
 		const response = await buildCartResponse(userId);
@@ -253,8 +259,11 @@ export const removeCartItem = async (req: Request, res: Response) => {
 			return res.status(404).json({ message: "Cart not found" });
 		}
 
-		await prisma.cartItem.deleteMany({
-			where: { cartId: cart.id, id: item_id },
+		await prisma.$transaction(async (tx: any) => {
+			const { count } = await tx.cartItem.deleteMany({
+				where: { cartId: cart.id, id: item_id },
+			});
+			if (count > 0) await touchCart(tx, cart.id);
 		});
 
 		const response = await buildCartResponse(userId);
@@ -273,7 +282,10 @@ export const clearCart = async (req: Request, res: Response) => {
 
 		const cart = await prisma.cart.findUnique({ where: { userId } });
 		if (cart) {
-			await prisma.cartItem.deleteMany({ where: { cartId: cart.id } });
+			await prisma.$transaction(async (tx: any) => {
+				const { count } = await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+				if (count > 0) await touchCart(tx, cart.id);
+			});
 		}
 
 		const response = await buildCartResponse(userId);
