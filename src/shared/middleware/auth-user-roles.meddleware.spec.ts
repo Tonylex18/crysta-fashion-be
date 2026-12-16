@@ -1,66 +1,38 @@
 import { NextFunction, Request, Response } from "express";
-import createHttpError from "http-errors";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Role } from "../enums/user-role.enum";
+import { ForbiddenError } from "../errors/forbidden.error";
 import { authorizeRoles } from "./auth-user-roles.middleware";
 
-vi.mock("../../logging", () => ({
-	default: {
-		errors: {
-			error: vi.fn(),
-		},
-	},
-}));
+// The middleware never throws: it passes a ForbiddenError to next() instead.
+const run = async (user: unknown, allowed: Role[] = [Role.ADMIN]) => {
+	const next = vi.fn() as unknown as NextFunction & ReturnType<typeof vi.fn>;
+	await authorizeRoles(allowed)({ user } as Request, {} as Response, next);
+	expect(next).toHaveBeenCalledOnce();
+	return next.mock.calls[0][0];
+};
 
-describe("authUserRoles()", () => {
-	let fakeRequest: Request = {} as Request;
-	const fakeResponse: Response = {} as Response;
-	const fakeNextFunction: NextFunction = vi.fn();
-
-	beforeEach(() => {
-		Object.assign(fakeRequest, { user: { id: 1 } });
+describe("authorizeRoles()", () => {
+	it("rejects a request with no authenticated user", async () => {
+		const error = await run(undefined);
+		expect(error).toBeInstanceOf(ForbiddenError);
+		expect(error.statusCode).toBe(403);
 	});
 
-	it("Should Throw if User not found", async () => {
-		try {
-			fakeRequest = {} as Request;
-
-			await authorizeRoles([Role.ADMIN])(
-				fakeRequest,
-				fakeResponse,
-				fakeNextFunction
-			);
-		} catch (error) {
-			expect(error).toBeInstanceOf(createHttpError.Unauthorized);
-		}
+	it("rejects a user with no role", async () => {
+		expect(await run({ id: "u1" })).toBeInstanceOf(ForbiddenError);
 	});
 
-	it("Should Throw if User not authorized", async () => {
-		try {
-			await authorizeRoles([Role.ADMIN])(
-				fakeRequest,
-				fakeResponse,
-				fakeNextFunction
-			);
-		} catch (error) {
-			expect(error).toBeInstanceOf(createHttpError.Forbidden);
-		}
+	it("rejects a role that isn't allowed", async () => {
+		expect(await run({ id: "u1", role: Role.USER })).toBeInstanceOf(ForbiddenError);
 	});
 
-	it("Should call next function if all is well", async () => {
-		Object.assign(fakeRequest, {
-			user: {
-				id: 1,
-				role: "admin",
-			},
-		});
+	it("is case-sensitive: a lowercase role is not the ADMIN role", async () => {
+		expect(await run({ id: "u1", role: "admin" })).toBeInstanceOf(ForbiddenError);
+	});
 
-		await authorizeRoles([Role.ADMIN])(
-			fakeRequest,
-			fakeResponse,
-			fakeNextFunction
-		);
-
-		expect(fakeNextFunction).toHaveBeenCalledOnce();
+	it("calls next() with no error for an allowed role", async () => {
+		expect(await run({ id: "u1", role: Role.ADMIN })).toBeUndefined();
+		expect(await run({ id: "u1", role: Role.USER }, [Role.USER, Role.ADMIN])).toBeUndefined();
 	});
 });
