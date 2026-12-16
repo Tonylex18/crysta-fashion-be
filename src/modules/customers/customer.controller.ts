@@ -425,7 +425,9 @@ export const requestNewOTP = async (req: Request, res: Response) => {
 // Get all Users
 export const getAllUsers = async (_req: Request, res: Response) => {
   try {
+    // Customers only: admin accounts are not shoppers and stay off the Customers page.
     const users = await prisma.user.findMany({
+      where: { role: "USER" },
       select: {
         id: true,
         email: true,
@@ -437,13 +439,6 @@ export const getAllUsers = async (_req: Request, res: Response) => {
         updatedAt: true,
       },
     });
-
-    if (users.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "No user found",
-      });
-    }
 
     // Order count, total spent and average order value (kobo) for every listed user, in one query.
     const stats = await getCustomerOrderStats(users.map((user) => user.id));

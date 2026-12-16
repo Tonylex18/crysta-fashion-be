@@ -5,7 +5,7 @@ import request from "supertest";
 import { app } from "../../app";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
-import { getStoreOrderStats } from "./customer-stats";
+import { getCustomerOrderStats, getStoreOrderStats } from "./customer-stats";
 
 const stamp = Date.now();
 const PASSWORD = "Stats-password-123!";
@@ -128,6 +128,11 @@ describe("admin customer order stats", () => {
 		expect(byId.get(buyer.id)).toMatchObject(BUYER_STATS);
 		expect(byId.get(newcomer.id)).toMatchObject(ZERO_STATS);
 		expect(byId.get(unpaidOnly.id)).toMatchObject(ZERO_STATS);
+		// Admin accounts are not customers.
+		expect(res.body.data.every((u: any) => u.role === "USER")).toBe(true);
+		const adminIds = (await prisma.user.findMany({ where: { role: "ADMIN" }, select: { id: true } })).map((u) => u.id);
+		expect(adminIds.length).toBeGreaterThan(0);
+		expect(adminIds.some((id) => byId.has(id))).toBe(false);
 		// Every row carries the figures, whether or not the customer has orders.
 		for (const user of res.body.data) {
 			expect(Number.isInteger(user.orderCount)).toBe(true);
@@ -150,9 +155,11 @@ describe("admin customer order stats", () => {
 		expect(res.status).toBe(200);
 		expect(res.body.summary).toEqual(await getStoreOrderStats());
 
-		const users = (await asAdmin("/api/user/get-all-users")).body.data as any[];
-		const orderCount = users.reduce((sum, u) => sum + u.orderCount, 0);
-		const totalSpentKobo = users.reduce((sum, u) => sum + u.totalSpentKobo, 0);
+		// Every account, admins included: the store total covers all orders.
+		const allIds = (await prisma.user.findMany({ select: { id: true } })).map((u) => u.id);
+		const perUser = [...(await getCustomerOrderStats(allIds)).values()];
+		const orderCount = perUser.reduce((sum, u) => sum + u.orderCount, 0);
+		const totalSpentKobo = perUser.reduce((sum, u) => sum + u.totalSpentKobo, 0);
 		expect(res.body.summary.orderCount).toBe(orderCount);
 		expect(res.body.summary.totalSpentKobo).toBe(totalSpentKobo);
 	});
