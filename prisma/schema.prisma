@@ -88,6 +88,7 @@ model User {
   adminNotifications AdminNotification[]
   contactMessages   ContactMessage[]
   refreshTokens     RefreshToken[]
+  verificationCodes VerificationCode[]
 
   @@index([email])
 }
@@ -583,4 +584,26 @@ model StoredImage {
   createdAt DateTime @default(now())
 
   @@index([sha256])
+}
+
+enum VerificationPurpose {
+  PASSWORD_RESET
+  PHONE_VERIFY
+}
+
+/// One active one-time code per user and purpose (a new code replaces the old one).
+/// Only an HMAC of the code is stored; attempts are capped and codes expire.
+model VerificationCode {
+  id        String              @id @default(uuid())
+  userId    String
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose   VerificationPurpose
+  /// Where the code was sent (email or phone); a code only works for that target.
+  target    String
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int                 @default(0)
+  createdAt DateTime            @default(now())
+
+  @@unique([userId, purpose])
 }

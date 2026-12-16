@@ -100,7 +100,7 @@ const signupIpLimiter = rateLimit({
 
 const tooManyEmails = message("Too many emails have been sent to this address. Please try again later.");
 
-// Per recipient, across all four routes: one address can't be flooded from many IPs.
+// Per recipient, across all email-sending routes: one address can't be flooded from many IPs.
 const recipientHourlyLimiter = rateLimit({
 	...baseOptions,
 	windowMs: 60 * MINUTE,
@@ -129,7 +129,7 @@ const publicEmailDailyCap = rateLimit({
 	keyGenerator: () => "all",
 	store: sharedStore("public-email-day"),
 	handler: (_req, res, _next, options) => {
-		console.error(`Public email daily cap (${options.limit}) reached: contact, newsletter, signup and OTP resend are paused.`);
+		console.error(`Public email daily cap (${options.limit}) reached: contact, newsletter, signup, OTP resend and password reset are paused.`);
 		res.status(options.statusCode).json(message("We're receiving a lot of requests right now. Please try again later."));
 	},
 });
@@ -164,6 +164,8 @@ const handleRateLimiting = (app: Application) => {
 	for (const path of [
 		"/api/user/verify-user-mail",
 		"/api/user/request-new-otp",
+		"/api/user/forgot-password",
+		"/api/user/reset-password",
 		"/api/admin/verify-admin-mail",
 		"/api/admin/request-new-otp",
 	]) {

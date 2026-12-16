@@ -8,7 +8,7 @@ const MAX_TOKEN_LENGTH = 2048;
 export const CAPTCHA_REQUIRED_CODE = "CAPTCHA_REQUIRED";
 
 /** Actions the frontends pass to the widget. In production the token's action must match the route. */
-export type TurnstileAction = "contact" | "newsletter" | "signup" | "otp_resend";
+export type TurnstileAction = "contact" | "newsletter" | "signup" | "otp_resend" | "login" | "password_reset";
 
 type SiteverifyResult = {
 	success: boolean;

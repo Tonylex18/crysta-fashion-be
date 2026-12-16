@@ -6,6 +6,8 @@ import { Role } from "../../shared/enums/user-role.enum";
 import { requireTrustedOrigin } from "../../utils/auth-session";
 import { requireReauth } from "../../shared/middleware/require-reauth";
 import { emailSendGuards } from "../../bootstrap/rate-limiting";
+import { requireTurnstile } from "../../shared/middleware/require-turnstile";
+import { requestPasswordReset, resetPassword } from "./password-reset.controller";
 
 const userRoutes = express.Router();
 
@@ -14,7 +16,9 @@ userRoutes.post('/verify-user-mail', userController.verifyEmail)
 userRoutes.post('/request-new-otp', ...emailSendGuards("otp_resend"), userController.requestNewOTP)
 userRoutes.get('/get-all-users', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, userController.getAllUsers)
 userRoutes.get('/get-a-user/:id', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, userController.getaUser)
-userRoutes.post('/login', userController.UserLogin)
+userRoutes.post('/login', requireTurnstile("login"), userController.UserLogin)
+userRoutes.post('/forgot-password', ...emailSendGuards("password_reset"), requestPasswordReset)
+userRoutes.post('/reset-password', resetPassword)
 userRoutes.get('/profile', authenticate, userController.getUserProfile)
 userRoutes.put('/update-password', authenticate, userController.updateUserPassword)
 // Cookie routes (the refresh cookie is scoped to /api/user/auth). SameSite=Strict plus an Origin check.

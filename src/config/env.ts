@@ -56,9 +56,11 @@ const envSchema = z.object({
 	CLOUDINARY_CLOUD_NAME: optionalText,
 	CLOUDINARY_API_KEY: optionalText,
 	CLOUDINARY_API_SECRET: optionalText,
+	// Key for hashing one-time codes (password reset, phone verification). Long random value.
+	CODE_HASH_SECRET: optionalText,
 }).superRefine((env, ctx) => {
 	if (env.NODE_ENV !== "production") return;
-	for (const key of ["CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET"] as const) {
+	for (const key of ["CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "CODE_HASH_SECRET"] as const) {
 		if (!env[key]) {
 			ctx.addIssue({ code: "custom", path: [key], message: `${key} is required in production` });
 		}
