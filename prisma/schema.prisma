@@ -571,3 +571,16 @@ model RateLimitCounter {
 
   @@index([resetAt])
 }
+
+/// One row per image uploaded to Cloudinary. Product/Category rows keep the URL; this maps it to
+/// the Cloudinary public_id (needed to delete it) and a content hash (to skip duplicate uploads).
+/// Legacy local /uploads URLs have no row here.
+model StoredImage {
+  id        String   @id @default(uuid())
+  url       String   @unique
+  publicId  String   @unique
+  sha256    String
+  createdAt DateTime @default(now())
+
+  @@index([sha256])
+}

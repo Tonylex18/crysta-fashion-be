@@ -1,42 +1,25 @@
-import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
-// Ensure uploads directory exists (backend/uploads)
-const uploadsDir = path.join(__dirname, '../../../uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
+// Files are kept in memory (file.buffer) and validated here; controllers then send the
+// buffers to Cloudinary (utils/storage/image-storage.ts). Nothing is written to local disk.
+// Worst case per request: MAX_FILES_PER_REQUEST x MAX_FILE_SIZE_BYTES = 55 MB of memory.
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB per file
 const MAX_FILES_PER_REQUEST = 11; // 1 main image + up to 10 gallery images
 
-// Only these image types are accepted. The extension on disk comes from this map,
-// never from the client's filename.
-const ALLOWED_TYPES: Record<string, string> = {
-  'image/jpeg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-};
+// Only these image types are accepted.
+const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
-// Saved under a random server-generated name: the client's filename is never used on disk,
-// so there is no path traversal, overwriting or script-extension trickery.
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, uploadsDir);
-  },
-  filename: (_req, file, cb) => {
-    cb(null, `${Date.now()}-${crypto.randomUUID()}${ALLOWED_TYPES[file.mimetype]}`);
-  },
-});
+// The client's filename is never used for storage: Cloudinary gets a random public_id.
+const storage = multer.memoryStorage();
 
 const fileFilter: multer.Options['fileFilter'] = (_req, file, cb) => {
   const extension = path.extname(file.originalname).toLowerCase();
-  if (ALLOWED_TYPES[file.mimetype] && ALLOWED_EXTENSIONS.has(extension)) {
+  if (ALLOWED_TYPES.has(file.mimetype) && ALLOWED_EXTENSIONS.has(extension)) {
     return cb(null, true);
   }
   cb(new UploadValidationError('Only JPEG, PNG and WebP images are allowed'));
@@ -61,14 +44,9 @@ class UploadValidationError extends Error {
 }
 
 /** The declared MIME type can be faked, so check the file's actual leading bytes too. */
-const hasImageSignature = (filePath: string, mimetype: string) => {
-  const header = Buffer.alloc(12);
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    fs.readSync(fd, header, 0, 12, 0);
-  } finally {
-    fs.closeSync(fd);
-  }
+const hasImageSignature = (buffer: Buffer, mimetype: string) => {
+  if (!buffer || buffer.length < 12) return false;
+  const header = buffer.subarray(0, 12);
 
   switch (mimetype) {
     case 'image/jpeg':
@@ -89,10 +67,10 @@ const collectFiles = (req: Request): Express.Multer.File[] => {
   return [];
 };
 
-const removeFiles = (files: Express.Multer.File[]) => {
-  for (const file of files) {
-    fs.promises.unlink(file.path).catch(() => undefined);
-  }
+// Drop rejected buffers so they aren't held onto by the request.
+const removeFiles = (req: Request) => {
+  req.file = undefined;
+  req.files = undefined;
 };
 
 const uploadErrorMessage = (error: unknown) => {
@@ -111,12 +89,12 @@ const uploadErrorMessage = (error: unknown) => {
   return null;
 };
 
-/** Runs multer, then rejects (and deletes) any file whose content isn't really an image. */
+/** Runs multer, then rejects any file whose content isn't really an image. */
 const withValidation = (handler: RequestHandler): RequestHandler[] => [
   (req: Request, res: Response, next: NextFunction) => {
     handler(req, res, (error?: unknown) => {
       if (!error) return next();
-      removeFiles(collectFiles(req));
+      removeFiles(req);
       const message = uploadErrorMessage(error);
       if (message) {
         return res.status(400).json({ success: false, message });
@@ -127,13 +105,13 @@ const withValidation = (handler: RequestHandler): RequestHandler[] => [
   (req: Request, res: Response, next: NextFunction) => {
     const files = collectFiles(req);
     try {
-      const allValid = files.every((file) => hasImageSignature(file.path, file.mimetype));
+      const allValid = files.every((file) => hasImageSignature(file.buffer, file.mimetype));
       if (!allValid) {
-        removeFiles(files);
+        removeFiles(req);
         return res.status(400).json({ success: false, message: 'Uploaded file is not a valid image' });
       }
     } catch (error) {
-      removeFiles(files);
+      removeFiles(req);
       return next(error);
     }
     next();
