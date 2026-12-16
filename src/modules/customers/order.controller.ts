@@ -189,7 +189,8 @@ export const getOrderById = async (req: Request, res: Response) => {
 
 		return res.status(200).json(mapOrder(order));
 	} catch (error: any) {
-		return res.status(500).json({ message: error.message || "Failed to fetch order" });
+		console.error("Fetch order error:", error);
+		return res.status(500).json({ message: "Failed to fetch order" });
 	}
 };
 
@@ -233,7 +234,8 @@ export const getOrderByReference = async (req: Request, res: Response) => {
 
 		return res.status(200).json(mapOrder(order));
 	} catch (error: any) {
-		return res.status(500).json({ message: error.message || "Failed to fetch order" });
+		console.error("Fetch order error:", error);
+		return res.status(500).json({ message: "Failed to fetch order" });
 	}
 };
 
@@ -264,7 +266,8 @@ export const listOrders = async (req: Request, res: Response) => {
 		const summary = role === Role.ADMIN ? await getStoreOrderStats() : undefined;
 		return res.status(200).json({ orders: latestOrders.map(mapOrder), ...(summary && { summary }) });
 	} catch (error: any) {
-		return res.status(500).json({ message: error.message || "Failed to fetch orders" });
+		console.error("List orders error:", error);
+		return res.status(500).json({ message: "Failed to fetch orders" });
 	}
 };
 

@@ -51,3 +51,15 @@ export const requireReauth = (req: Request, res: Response, next: NextFunction) =
     return reauthRequired(res);
   }
 };
+
+/**
+ * For routes shared by customers and admins (e.g. orders): a customer reading their own data
+ * goes straight through, while an admin reading other people's data needs a re-auth grant.
+ * Must run after authentication.
+ */
+export const requireReauthForAdmins = (req: Request, res: Response, next: NextFunction) => {
+  if (req.user?.role === "ADMIN") {
+    return requireReauth(req, res, next);
+  }
+  return next();
+};

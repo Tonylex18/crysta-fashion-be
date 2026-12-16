@@ -104,6 +104,22 @@ describe("admin customer order stats", () => {
 		expect((await asAdmin(`/api/user/get-a-user/${buyer.id}`, false)).status).toBe(403);
 	});
 
+	it("requires a re-auth grant for admins reading orders, but not for customers reading their own", async () => {
+		const order = await prisma.order.findFirstOrThrow({ where: { userId: buyer.id }, include: { payment: true } });
+		for (const path of ["/api/orders/get-all-orders", "/api/orders", `/api/orders/${order.id}`, `/api/orders/by-reference/${order.payment!.reference}`]) {
+			const denied = await asAdmin(path, false);
+			expect(denied.status).toBe(403);
+			expect(denied.body.code).toBe("REAUTH_REQUIRED");
+			expect((await asAdmin(path)).status).toBe(200);
+		}
+
+		const login = await request(app).post("/api/user/login").send({ email: `stats-buyer-${stamp}@example.com`, password: PASSWORD });
+		const asBuyer = (path: string) => request(app).get(path).set("Authorization", `Bearer ${login.body.accessToken}`);
+		expect((await asBuyer("/api/orders")).status).toBe(200);
+		expect((await asBuyer(`/api/orders/${order.id}`)).status).toBe(200);
+		expect((await asBuyer(`/api/orders/by-reference/${order.payment!.reference}`)).status).toBe(200);
+	});
+
 	it("lists every customer with paid, non-cancelled order count, spend net of refunds, and average", async () => {
 		const res = await asAdmin("/api/user/get-all-users");
 		expect(res.status).toBe(200);
@@ -130,7 +146,7 @@ describe("admin customer order stats", () => {
 	});
 
 	it("gives the dashboard store-wide totals that match the sum of every customer", async () => {
-		const res = await asAdmin("/api/orders/get-all-orders", false);
+		const res = await asAdmin("/api/orders/get-all-orders");
 		expect(res.status).toBe(200);
 		expect(res.body.summary).toEqual(await getStoreOrderStats());
 
