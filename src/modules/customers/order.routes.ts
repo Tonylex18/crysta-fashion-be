@@ -1,5 +1,8 @@
 import express from "express";
-import { authenticate } from "../../shared/middleware/authenticate";
+import { authenticateVerified } from "../../shared/middleware/require-verified-email";
+import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
+import { Role } from "../../shared/enums/user-role.enum";
+import { requireReauth, requireReauthForAdmins } from "../../shared/middleware/require-reauth";
 import {
   cancelOrder,
   getOrderById,
@@ -11,12 +14,13 @@ import {
 
 const orderRoutes = express.Router();
 
-orderRoutes.get("/", authenticate, listOrders);
-orderRoutes.get("/get-all-orders", authenticate, listOrders);
-orderRoutes.put("/update-order-status/:id", authenticate, updateOrderStatus);
-orderRoutes.put("/update-payment-status/:id", authenticate, updatePaymentStatus);
-orderRoutes.post("/:id/cancel", authenticate, cancelOrder);
-orderRoutes.get("/by-reference/:reference", authenticate, getOrderByReference);
-orderRoutes.get("/:id", authenticate, getOrderById);
+// Order reads include customers' names, emails and addresses: admins must confirm their password.
+orderRoutes.get("/", authenticateVerified, requireReauthForAdmins, listOrders);
+orderRoutes.get("/get-all-orders", authenticateVerified, requireReauthForAdmins, listOrders);
+orderRoutes.put("/update-order-status/:id", authenticateVerified, authorizeRoles([Role.ADMIN]), updateOrderStatus);
+orderRoutes.put("/update-payment-status/:id", authenticateVerified, authorizeRoles([Role.ADMIN]), requireReauth, updatePaymentStatus);
+orderRoutes.post("/:id/cancel", authenticateVerified, authorizeRoles([Role.ADMIN]), requireReauth, cancelOrder);
+orderRoutes.get("/by-reference/:reference", authenticateVerified, requireReauthForAdmins, getOrderByReference);
+orderRoutes.get("/:id", authenticateVerified, requireReauthForAdmins, getOrderById);
 
 export default orderRoutes;

@@ -28,6 +28,9 @@ const parseStatus = (value: string) => {
   return null;
 };
 
+// Upper bounds for public contact submissions.
+const CONTACT_LIMITS = { name: 100, email: 254, subject: 150, message: 5000 } as const;
+
 export const createContactMessage = async (req: Request, res: Response) => {
   try {
     const { name, email, subject, message } = req.body ?? {};
@@ -37,6 +40,16 @@ export const createContactMessage = async (req: Request, res: Response) => {
     }
     if (!validator.isEmail(String(email))) {
       return res.status(400).json({ message: "Please provide a valid email address" });
+    }
+    if (
+      String(name).trim().length > CONTACT_LIMITS.name ||
+      String(email).trim().length > CONTACT_LIMITS.email ||
+      String(subject).trim().length > CONTACT_LIMITS.subject ||
+      String(message).trim().length > CONTACT_LIMITS.message
+    ) {
+      return res.status(400).json({
+        message: `Please keep your name under ${CONTACT_LIMITS.name} characters, the subject under ${CONTACT_LIMITS.subject} and the message under ${CONTACT_LIMITS.message}`,
+      });
     }
 
     const existingUser = await prisma.user.findUnique({
@@ -62,11 +75,7 @@ export const createContactMessage = async (req: Request, res: Response) => {
       metadata: { contactMessageId: contactMessage.id, email: contactMessage.email },
     });
 
-    await sendContactAcknowledgementEmail({
-      email: contactMessage.email,
-      name: contactMessage.name,
-      subject: contactMessage.subject,
-    });
+    await sendContactAcknowledgementEmail({ email: contactMessage.email });
 
     return res.status(201).json({
       success: true,

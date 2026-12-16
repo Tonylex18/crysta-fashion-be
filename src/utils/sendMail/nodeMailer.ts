@@ -25,7 +25,7 @@ const sendEmail = async (to: string, subject: string, text: string, html?: strin
 
     console.log("Email sent successfully");
   } catch (error) {
-    console.error("Error sending email: ", error);
+    console.error("Error sending email:", (error as Error)?.message);
     if (process.env.NODE_ENV === "production") {
       throw error;
     }

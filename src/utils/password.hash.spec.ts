@@ -1,6 +1,6 @@
 import bcrypt from "bcrypt";
 import { describe, expect, it, vi } from "vitest";
-import { checkPassword, hashPassword } from "./password.util.spec";
+import { checkPassword, hashPassword } from "./password.util";
 
 describe("hashPassword", () => {
 	it("should return nothing if password is empty", () => {
@@ -32,8 +32,8 @@ describe("checkPassword()", () => {
 	});
 
 	it("Should call compare() method if params are correct.", () => {
-		const fakePassword = "";
-		const hashedFakePassword = "";
+		const fakePassword = "password123";
+		const hashedFakePassword = bcrypt.hashSync(fakePassword, 4);
 		const compareSyncMethodSpy = vi.spyOn(bcrypt, "compareSync");
 
 		checkPassword(fakePassword, hashedFakePassword);

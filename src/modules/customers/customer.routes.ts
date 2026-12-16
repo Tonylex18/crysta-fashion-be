@@ -1,18 +1,34 @@
 import express from "express";
 import { userController } from "./customer.controller";
 import { authenticate } from "../../shared/middleware/authenticate";
+import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middleware";
+import { Role } from "../../shared/enums/user-role.enum";
+import { requireTrustedOrigin } from "../../utils/auth-session";
+import { requireReauth } from "../../shared/middleware/require-reauth";
+import { emailSendGuards, passwordCheckLimiter, phoneSendGuards, phoneVerifyGuards } from "../../bootstrap/rate-limiting";
+import { requireTurnstile } from "../../shared/middleware/require-turnstile";
+import { requestPasswordReset, resetPassword } from "./password-reset.controller";
+import { changePhone, loadCustomerPhone, sendPhoneCode, verifyPhoneCode } from "./phone-verification.controller";
 
 const userRoutes = express.Router();
 
-userRoutes.post('/sign-up', userController.UserSignUP)
+userRoutes.post('/sign-up', ...emailSendGuards("signup"), userController.UserSignUP)
 userRoutes.post('/verify-user-mail', userController.verifyEmail)
-userRoutes.post('/request-new-otp', userController.requestNewOTP)
-userRoutes.get('/get-all-users', userController.getAllUsers)
-userRoutes.get('/get-a-user/:id', userController.getaUser)
-userRoutes.post('/login', userController.UserLogin)
+userRoutes.post('/request-new-otp', ...emailSendGuards("otp_resend"), userController.requestNewOTP)
+userRoutes.get('/get-all-users', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, userController.getAllUsers)
+userRoutes.get('/get-a-user/:id', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, userController.getaUser)
+userRoutes.post('/login', requireTurnstile("login"), userController.UserLogin)
+userRoutes.post('/forgot-password', ...emailSendGuards("password_reset"), requestPasswordReset)
+userRoutes.post('/reset-password', resetPassword)
 userRoutes.get('/profile', authenticate, userController.getUserProfile)
 userRoutes.put('/update-password', authenticate, userController.updateUserPassword)
-userRoutes.post('/refresh-token', userController.refreshToken)
+// Phone verification (SMS). Changing the number needs the password and resets verification.
+userRoutes.put('/phone', authenticate, passwordCheckLimiter, changePhone)
+userRoutes.post('/phone/send-code', authenticate, loadCustomerPhone, ...phoneSendGuards, sendPhoneCode)
+userRoutes.post('/phone/verify', authenticate, loadCustomerPhone, ...phoneVerifyGuards, verifyPhoneCode)
+// Cookie routes (the refresh cookie is scoped to /api/user/auth). SameSite=Strict plus an Origin check.
+userRoutes.post('/auth/refresh', requireTrustedOrigin, userController.refreshToken)
+userRoutes.post('/auth/signout', requireTrustedOrigin, userController.userSignout)
 userRoutes.post('/delivery-information', authenticate, userController.addDeliveryInformation)
 userRoutes.get('/get-delivery-details', authenticate, userController.getDeliveryInformation)
 userRoutes.put('/update-delivery-information', authenticate, userController.updateDeliveryInformation)

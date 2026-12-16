@@ -1,7 +1,10 @@
 import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
+import { isAdminRequest } from "../../shared/middleware/optional-authenticate";
 import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
 import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
+import { dedupeProductUploads } from "../../utils/multer/dedupe-images";
+import { deleteImagesByUrl, ImageStorageError, uploadImages, withUploadCleanup } from "../../utils/storage/image-storage";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const LOW_STOCK_THRESHOLD = 5;
@@ -224,39 +227,24 @@ export const addProduct = async (req: Request, res: Response) => {
     const parsedColors = parseArray(colors);
     const parsedTags = parseArray(tags).map((tag) => tag.toLowerCase());
 
-    let finalImageUrl: string | undefined = undefined;
-    let finalImages: string[] = [];
+    const mainUpload: Express.Multer.File | undefined = files?.image_url?.[0] ?? singleFile;
+    const galleryUploads: Express.Multer.File[] =
+      files?.images && files.images.length > 0
+        ? files.images
+        : files?.image_url && files.image_url.length > 1
+          ? files.image_url.slice(1)
+          : [];
 
-    const baseUrl = `${req.protocol}://${req.get("host")}`;
-
-    if (files) {
-      if (files.image_url && files.image_url.length > 0) {
-        const filename = files.image_url[0].filename || files.image_url[0].originalname;
-        finalImageUrl = `${baseUrl}/uploads/${filename}`;
-      }
-
-      if (files.images && files.images.length > 0) {
-        finalImages = files.images.map((file: any) => {
-          const filename = file.filename || file.originalname;
-          return `${baseUrl}/uploads/${filename}`;
-        });
-      }
-
-      if (!files.images && files.image_url && files.image_url.length > 1) {
-        finalImages = files.image_url.slice(1).map((file: any) => {
-          const filename = file.filename || file.originalname;
-          return `${baseUrl}/uploads/${filename}`;
-        });
-      }
-    } else if (singleFile) {
-      const filename = (singleFile as any).filename || (singleFile as any).originalname;
-      finalImageUrl = `${baseUrl}/uploads/${filename}`;
-    }
+    // The same photo picked as main and gallery image would otherwise be stored twice.
+    const { gallery } = await dedupeProductUploads(mainUpload, galleryUploads);
+    const uploaded = await uploadImages([...(mainUpload ? [mainUpload] : []), ...gallery], "products");
+    const finalImageUrl: string | undefined = mainUpload ? uploaded[0].url : undefined;
+    const finalImages: string[] = uploaded.slice(mainUpload ? 1 : 0).map((ref) => ref.url);
 
     const resolvedMetaTitle = metaTitle?.trim() || name.trim().substring(0, 60);
     const resolvedMetaDescription = metaDescription?.trim() || (description ? description.trim().substring(0, 160) : undefined);
 
-    const product = await prisma.product.create({
+    const product = await withUploadCleanup(uploaded, () => prisma.product.create({
       data: {
         name: name.trim(),
         slug,
@@ -284,7 +272,7 @@ export const addProduct = async (req: Request, res: Response) => {
       include: {
         category: true,
       },
-    });
+    }));
 
     await notifyLowStockTransition(product);
 
@@ -294,6 +282,9 @@ export const addProduct = async (req: Request, res: Response) => {
       data: mapProduct(product),
     });
   } catch (error: any) {
+    if (error instanceof ImageStorageError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error("Add product error:", error);
 
     if (error.code === "P2002") {
@@ -332,7 +323,10 @@ export const getAllProducts = async (req: Request, res: Response) => {
 
     const where: any = {};
 
-    if (isActive !== "all") {
+    // Only admins may list hidden products; everyone else always gets active ones.
+    if (!isAdminRequest(req)) {
+      where.isActive = true;
+    } else if (isActive !== "all") {
       where.isActive = isActive === "true";
     }
 
@@ -452,7 +446,8 @@ export const getProductById = async (req: Request, res: Response) => {
       });
     }
 
-    if (!product) {
+    // Hidden (inactive) products are only visible to admins.
+    if (!product || (!product.isActive && !isAdminRequest(req))) {
       return res.status(404).json({
         success: false,
         message: "Product not found",
@@ -547,16 +542,28 @@ export const updateProduct = async (req: Request, res: Response) => {
       }
     }
 
-    if (files) {
-      if (files.image_url && files.image_url[0]) {
-        const baseUrl = process.env.BASE_URL || "http://localhost:5001";
-        updateData.imageUrl = `${baseUrl}/uploads/${files.image_url[0].filename}`;
-      }
+    // Image URLs only ever come from our own uploads, never from the request body.
+    delete updateData.imageUrl;
+    delete updateData.images;
 
-      if (files.images && files.images.length > 0) {
-        const baseUrl = process.env.BASE_URL || "http://localhost:5001";
-        const imageUrls = files.images.map((file) => `${baseUrl}/uploads/${file.filename}`);
-        updateData.images = [...(currentProduct.images || []), ...imageUrls];
+    let uploaded: { url: string }[] = [];
+    const newMain = files?.image_url?.[0];
+    const newGallery = files?.images || [];
+    if (newMain || newGallery.length > 0) {
+      // Skip uploads that repeat the main image or an image the product already has,
+      // and drop an existing gallery image that is the same as a new main image.
+      const { gallery, existingGalleryDuplicatingMain } = await dedupeProductUploads(newMain, newGallery, {
+        imageUrl: currentProduct.imageUrl,
+        images: currentProduct.images,
+      });
+      uploaded = await uploadImages([...(newMain ? [newMain] : []), ...gallery], "products");
+      if (newMain) updateData.imageUrl = uploaded[0].url;
+      const imageUrls = uploaded.slice(newMain ? 1 : 0).map((ref) => ref.url);
+      const keptExisting = (currentProduct.images || []).filter(
+        (url) => !existingGalleryDuplicatingMain.includes(url)
+      );
+      if (imageUrls.length > 0 || keptExisting.length !== (currentProduct.images || []).length) {
+        updateData.images = [...keptExisting, ...imageUrls];
       }
     }
 
@@ -575,7 +582,7 @@ export const updateProduct = async (req: Request, res: Response) => {
     const price = updateData.price !== undefined ? Number(updateData.price) : undefined;
     const priceKobo = price !== undefined ? Math.round(price * 100) : undefined;
 
-    const product = await prisma.product.update({
+    const product = await withUploadCleanup(uploaded, () => prisma.product.update({
       where: { id },
       data: {
         name: updateData.name ? updateData.name.trim() : undefined,
@@ -601,7 +608,14 @@ export const updateProduct = async (req: Request, res: Response) => {
         category: updateData.category_id ? { connect: { id: updateData.category_id } } : undefined,
       },
       include: { category: true },
-    });
+    }));
+
+    // Remove images the product no longer uses (a replaced main image, or a gallery
+    // image dropped because it repeats the new main image).
+    const nowUsed = new Set([product.imageUrl, ...(product.images || [])]);
+    await deleteImagesByUrl(
+      [currentProduct.imageUrl, ...(currentProduct.images || [])].filter((url) => url && !nowUsed.has(url))
+    );
 
     await notifyLowStockTransition(product, currentProduct.stock);
 
@@ -611,6 +625,9 @@ export const updateProduct = async (req: Request, res: Response) => {
       data: mapProduct(product),
     });
   } catch (error: any) {
+    if (error instanceof ImageStorageError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error("Update product error:", error);
 
     if (error.code === "P2002") {
@@ -656,6 +673,7 @@ export const deleteProduct = async (req: Request, res: Response) => {
       where: { id },
       include: { category: true },
     });
+    await deleteImagesByUrl([deletedProduct.imageUrl, ...(deletedProduct.images || [])]);
 
     return res.status(200).json({
       success: true,
@@ -1155,9 +1173,14 @@ export const bulkDeleteProducts = async (req: Request, res: Response) => {
       });
     }
 
+    const doomedImages = await prisma.product.findMany({
+      where: { id: { in: productIds } },
+      select: { imageUrl: true, images: true },
+    });
     const result = await prisma.product.deleteMany({
       where: { id: { in: productIds } },
     });
+    await deleteImagesByUrl(doomedImages.flatMap((p) => [p.imageUrl, ...(p.images || [])]));
 
     return res.status(200).json({
       success: true,

@@ -2,24 +2,35 @@ import { Request, Response } from "express";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
 import validator from "validator";
 import { generateOtp } from "../../utils/otpGenerate/otp.generate";
-import { hashPassword } from "../../utils/password.util.spec";
+import { hashPassword } from "../../utils/password.util";
 import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
-import jwt from "jsonwebtoken";
 import { prisma } from "../../utils/prisma";
+import { issueSessionWithId, refreshSession, signOutSession } from "../../utils/auth-session";
+import { REAUTH_TTL_SECONDS, signReauthGrant } from "../../shared/middleware/require-reauth";
+import { clearFailedLogins, isLoginLocked, loginLockedBody, recordFailedLogin } from "../../utils/login-guard";
 
 const sanitizeUser = (user: any) => {
-  const { password, passwordHash, otp, otpExpiration, ...safe } = user;
+  const { password, passwordHash, otp, otpExpiration, tokenVersion, failedLoginCount, loginLockedUntil, ...safe } = user;
   return safe;
 };
+
+// One answer for unknown email, non-admin and wrong password, so the login can't be used to find accounts.
+const INVALID_ADMIN_LOGIN = {
+  success: false,
+  message: "Invalid email or password",
+};
+
+// Compared against when the account doesn't exist, so every failure costs one bcrypt compare.
+const DUMMY_PASSWORD_HASH = hashPassword(`no-such-account-${Math.random()}`);
 
 // Login a user
 export const AdminLogin = async (req: Request, res: Response) => {
   const { email, password } = req.body;
 
   try {
-    if (!email || !password) {
+    if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
       return res.status(400).json({
         success: false,
         message: "Please provide all data",
@@ -27,20 +38,20 @@ export const AdminLogin = async (req: Request, res: Response) => {
     }
 
     const user = await prisma.user.findUnique({ where: { email } });
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
+    if (user && isLoginLocked(user)) {
+      return res.status(429).json(loginLockedBody);
     }
+    const isPasswordMatch = await comparePasswords(password, user?.password || DUMMY_PASSWORD_HASH);
 
-    if (user.role !== Role.ADMIN) {
-      return res.status(403).json({
-        success: false,
-        message: "Admin access required",
-      });
+    if (!user || !isPasswordMatch || user.role !== Role.ADMIN) {
+      if (user && !isPasswordMatch) {
+        await recordFailedLogin(user.id);
+      }
+      return res.status(401).json(INVALID_ADMIN_LOGIN);
     }
+    await clearFailedLogins(user);
 
+    // Only reached with the right admin password, so it reveals nothing to a guesser.
     if (!user.isEmailVerified) {
       return res.status(403).json({
         success: false,
@@ -48,38 +59,19 @@ export const AdminLogin = async (req: Request, res: Response) => {
       });
     }
 
-    const isPasswordMatch = await comparePasswords(password, user.password);
-    if (!isPasswordMatch) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid credentials",
-      });
-    }
+    const { session, sessionId } = await issueSessionWithId(res, user, "admin");
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    const tokenPayload = {
-      id: user.id,
-      role: user.role,
-      email: user.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    const tokenOptions = {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-    };
-
-    return res.status(200).cookie("accessToken", accessToken, tokenOptions).json({
+    return res.status(200).json({
       success: true,
       message: "Login successful",
-      accessToken,
+      ...session,
       user: sanitizeUser(user),
+      // The password was just checked, so the admin gets the same 5-minute re-auth grant
+      // POST /auth/reauth would give. It is bound to this session and only ever returned
+      // here and by /auth/reauth (never by /auth/refresh), so a stolen refresh cookie
+      // can't obtain one.
+      reauthToken: signReauthGrant(user.id, sessionId),
+      reauthExpiresIn: REAUTH_TTL_SECONDS,
     });
   } catch (error: any) {
     console.error("Login error:", error);
@@ -141,26 +133,9 @@ export const AdminSignUP = async (req: Request, res: Response) => {
       },
     });
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    const tokenPayload = {
-      id: newUser.id,
-      role: newUser.role,
-      email: newUser.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    res.cookie("accessToken", accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
+    // The caller is an existing admin creating someone else's account: no session
+    // is issued for the new admin here (that would also overwrite the caller's cookie).
+    // The new admin verifies their email with the OTP, then signs in normally.
     const subject = "Email Verification OTP";
     const text = `Your OTP for email verification is: ${otp}`;
     const html = renderOtpEmailTemplate({
@@ -177,16 +152,14 @@ export const AdminSignUP = async (req: Request, res: Response) => {
     return res.status(201).json({
       success: true,
       message:
-        "Registration successful. Please verify your email with the OTP sent to your email.",
-      otp,
-      accessToken,
+        "Admin created. They must verify their email with the OTP sent to them before signing in.",
       user: sanitizeUser(newUser),
     });
   } catch (error: any) {
-    console.error("Admin signup error:", error);
+    console.error("Admin signup error:", error?.message);
     return res.status(500).json({
+      success: false,
       message: "Server error",
-      error,
     });
   }
 };
@@ -198,7 +171,8 @@ export const verifyEmail = async (req: Request, res: Response) => {
   try {
     const user = await prisma.user.findUnique({ where: { email } });
 
-    if (!user) {
+    // These endpoints are for admin accounts only; customers use /api/user.
+    if (!user || user.role !== Role.ADMIN) {
       return res.status(404).json({
         success: false,
         message: "User not found",
@@ -254,7 +228,8 @@ export const requestNewOTP = async (req: Request, res: Response) => {
   try {
     const user = await prisma.user.findUnique({ where: { email } });
 
-    if (!user) {
+    // These endpoints are for admin accounts only; customers use /api/user.
+    if (!user || user.role !== Role.ADMIN) {
       return res.status(404).json({
         success: false,
         message: "User not found",
@@ -284,7 +259,6 @@ export const requestNewOTP = async (req: Request, res: Response) => {
     return res.status(200).json({
       success: true,
       message: "A new OTP has been generated and sent to your email.",
-      newOtp,
     });
   } catch (error: any) {
     console.error(error);
@@ -296,100 +270,49 @@ export const requestNewOTP = async (req: Request, res: Response) => {
   }
 };
 
-// Refresh token
-export const refreshToken = async (req: Request, res: Response) => {
+// POST /api/admin/auth/refresh: rotates the admin refresh cookie, returns a new access token
+export const refreshToken = refreshSession("admin");
+
+// POST /api/admin/auth/signout: ends this admin session (its refresh-token family)
+export const adminSignout = signOutSession("admin");
+
+// POST /api/admin/auth/reauth: confirms the admin's password and returns a short-lived
+// grant for sensitive actions, bound to this admin and this session.
+export const adminReauth = async (req: Request, res: Response) => {
   try {
-    const authHeader = req.headers["authorization"];
-    const token = authHeader && authHeader.split(" ")[1];
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        message: "No token provided",
-      });
+    const { password } = req.body ?? {};
+    if (!req.user?.id || !req.user.sid) {
+      return res.status(401).json({ success: false, message: "Please sign in again" });
+    }
+    if (typeof password !== "string" || !password) {
+      return res.status(400).json({ success: false, message: "Password is required" });
     }
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    let decoded: any;
-    try {
-      decoded = jwt.verify(token, jwtSecret, { ignoreExpiration: true });
-    } catch (_error) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid token",
-      });
-    }
-
-    const user = await prisma.user.findUnique({ where: { id: decoded.id } });
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
-    }
-
-    const tokenPayload = {
-      id: user.id,
-      role: user.role,
-      email: user.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    res.status(200).json({
-      success: true,
-      accessToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        created_at: user.createdAt,
-      },
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { id: true, role: true, password: true, failedLoginCount: true, loginLockedUntil: true },
     });
-  } catch (error: any) {
-    console.error("Refresh token error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "An error occurred refreshing token",
-      error: error.message,
-    });
-  }
-};
-
-// Admin signout
-export const adminSignout = async (req: Request, res: Response) => {
-  try {
-    if (!req.user?.id) {
-      return res.status(401).json({
-        success: false,
-        message: "Aunthentication required",
-      });
+    if (user && isLoginLocked(user)) {
+      return res.status(429).json(loginLockedBody);
     }
-
-    res.cookie("accessToken", "", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-      expires: new Date(0),
-      path: "/",
-    });
+    const isMatch = user ? await comparePasswords(password, user.password) : false;
+    if (!user || user.role !== Role.ADMIN || !isMatch) {
+      // Wrong passwords here count toward the same lockout as sign-in, so a stolen session can't guess the password.
+      if (user && !isMatch) {
+        await recordFailedLogin(user.id);
+      }
+      return res.status(401).json({ success: false, message: "Incorrect password" });
+    }
+    await clearFailedLogins(user);
 
     return res.status(200).json({
       success: true,
-      message: "Signed out successfully",
+      reauthToken: signReauthGrant(user.id, req.user.sid),
+      expiresIn: REAUTH_TTL_SECONDS,
     });
   } catch (error: any) {
-    console.error("Admin signout error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "An error occurred while signing out",
-      error: error.message,
-    });
+    console.error("Admin reauth error:", error?.message);
+    return res.status(500).json({ success: false, message: "An error occurred confirming your password" });
   }
 };
 
@@ -400,4 +323,5 @@ export const adminController = {
   requestNewOTP,
   refreshToken,
   adminSignout,
+  adminReauth,
 };

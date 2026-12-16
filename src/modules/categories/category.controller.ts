@@ -1,5 +1,7 @@
 import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
+import { isAdminRequest } from "../../shared/middleware/optional-authenticate";
+import { deleteImagesByUrl, ImageStorageError, uploadImages, withUploadCleanup } from "../../utils/storage/image-storage";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -110,14 +112,14 @@ export const createCategory = async (req: Request, res: Response) => {
     const parsedSortOrder = Math.max(0, Math.round(parseNumber(sortOrder, 0)));
 
     let imageUrl: string | undefined = undefined;
-    if (imageFile) {
-      const filename = (imageFile as any).filename || (imageFile as any).originalname;
-      imageUrl = `${req.protocol}://${req.get("host")}/uploads/${filename}`;
+    const uploaded = imageFile ? await uploadImages([imageFile], "categories") : [];
+    if (uploaded.length > 0) {
+      imageUrl = uploaded[0].url;
     } else if (image_url && typeof image_url === "string") {
       imageUrl = image_url.trim();
     }
 
-    const category = await prisma.category.create({
+    const category = await withUploadCleanup(uploaded, () => prisma.category.create({
       data: {
         name: name.trim(),
         slug,
@@ -132,7 +134,7 @@ export const createCategory = async (req: Request, res: Response) => {
       include: {
         parent: true,
       },
-    });
+    }));
 
     return res.status(201).json({
       success: true,
@@ -140,6 +142,9 @@ export const createCategory = async (req: Request, res: Response) => {
       data: mapCategory(category),
     });
   } catch (error: any) {
+    if (error instanceof ImageStorageError) {
+      return res.status(error.status).json({ success: false, message: error.message });
+    }
     console.error("Error creating category:", error);
 
     if (error.code === "P2002") {
@@ -172,7 +177,10 @@ export const getAllCategories = async (req: Request, res: Response) => {
 
     const where: any = {};
 
-    if (isActive !== "all") {
+    // Only admins may list hidden categories; everyone else always gets active ones.
+    if (!isAdminRequest(req)) {
+      where.isActive = true;
+    } else if (isActive !== "all") {
       where.isActive = isActive === "true";
     }
 
@@ -433,6 +441,9 @@ export const updateCategory = async (req: Request, res: Response) => {
       data,
       include: { parent: true },
     });
+    if (existingCategory.imageUrl && category.imageUrl !== existingCategory.imageUrl) {
+      await deleteImagesByUrl([existingCategory.imageUrl]);
+    }
 
     return res.status(200).json({
       success: true,
@@ -501,6 +512,7 @@ export const deleteCategory = async (req: Request, res: Response) => {
     }
 
     await prisma.category.delete({ where: { id } });
+    await deleteImagesByUrl([category.imageUrl]);
 
     return res.status(200).json({
       success: true,

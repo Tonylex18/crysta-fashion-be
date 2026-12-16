@@ -29,6 +29,13 @@ type CheckoutItemSnapshot = {
 
 const toApiStatus = (status: string) => status.toLowerCase();
 
+// Flash-sale discounts are applied once, in each line's price_kobo, so items_subtotal_kobo is
+// already what the customer pays for the items. discounts_total_kobo only records the savings
+// for display and must never be subtracted again.
+const computeGrandTotalKobo = (
+	pricing: Pick<PricingSnapshot, "items_subtotal_kobo" | "shipping_fee_kobo" | "tax_kobo">
+) => pricing.items_subtotal_kobo + pricing.shipping_fee_kobo + pricing.tax_kobo;
+
 const mapPricingSnapshot = (pricing: any): PricingSnapshot => ({
 	items_subtotal_kobo: pricing.itemsSubtotalKobo,
 	discounts_total_kobo: pricing.discountsTotalKobo,
@@ -62,6 +69,9 @@ const buildCartSnapshot = async (userId: string) => {
 		if (!product) {
 			throw new Error("Product no longer exist!");
 		}
+		if (!product.isActive) {
+			throw new Error(`${product.name} is no longer available. Remove it from your cart to continue.`);
+		}
 		if (product.stock < item.quantity) {
 			throw new Error(`Insufficient stock for ${product.name}`);
 		}
@@ -94,6 +104,7 @@ const buildCartSnapshot = async (userId: string) => {
 	);
 
 	const shippingFee = await getDefaultShippingFee();
+	const taxKobo = 0;
 
 	return {
 		cart,
@@ -102,8 +113,12 @@ const buildCartSnapshot = async (userId: string) => {
 			items_subtotal_kobo: subtotal,
 			discounts_total_kobo: discountsTotalKobo,
 			shipping_fee_kobo: shippingFee,
-			tax_kobo: 0,
-			grand_total_kobo: subtotal + shippingFee,
+			tax_kobo: taxKobo,
+			grand_total_kobo: computeGrandTotalKobo({
+				items_subtotal_kobo: subtotal,
+				shipping_fee_kobo: shippingFee,
+				tax_kobo: taxKobo,
+			}),
 		},
 	};
 };
@@ -223,6 +238,32 @@ export const startCheckout = async (req: Request, res: Response) => {
 	}
 };
 
+const ADDRESS_LIMITS = { street: 200, landmark: 200 } as const;
+
+const trimmedText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+
+/**
+ * Matches the state and city against the seeded State/City tables (case-insensitive) and
+ * returns their stored names, so shipping fees and orders always use a real location.
+ */
+const resolveDeliveryLocation = async (stateInput: string, cityInput: string) => {
+	const state = await prisma.state.findFirst({
+		where: { name: { equals: stateInput, mode: "insensitive" } },
+		select: { id: true, name: true },
+	});
+	if (!state) {
+		return { error: "Unknown state. Choose a state from the list." } as const;
+	}
+	const city = await prisma.city.findFirst({
+		where: { stateId: state.id, name: { equals: cityInput, mode: "insensitive" } },
+		select: { name: true },
+	});
+	if (!city) {
+		return { error: `Unknown city for ${state.name}. Choose a city from the list.` } as const;
+	}
+	return { state: state.name, city: city.name } as const;
+};
+
 export const setCheckoutAddress = async (req: Request, res: Response) => {
 	try {
 		const userId = req.user?.id;
@@ -235,16 +276,33 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Invalid checkout id" });
 		}
 
-		const { state, city, street, landmark, phone } = req.body;
+		const body = req.body ?? {};
+		const stateInput = trimmedText(body.state);
+		const cityInput = trimmedText(body.city);
+		const street = trimmedText(body.street);
+		const landmark = trimmedText(body.landmark) || undefined;
+		const phone = trimmedText(typeof body.phone === "number" ? String(body.phone) : body.phone);
 
-		if (!state || !city || !street || !phone) {
+		if (!stateInput || !cityInput || !street || !phone) {
 			return res.status(400).json({ message: "State, city, street and phone are required" });
 		}
 
+		if (street.length > ADDRESS_LIMITS.street || (landmark?.length ?? 0) > ADDRESS_LIMITS.landmark) {
+			return res.status(400).json({
+				message: `Street and landmark must be at most ${ADDRESS_LIMITS.street} characters`,
+			});
+		}
+
 		const phoneRegex = /^\+?\d{7,15}$/;
-		if (!phoneRegex.test(String(phone))) {
+		if (!phoneRegex.test(phone)) {
 			return res.status(400).json({ message: "Invalid phone number" });
 		}
+
+		const location = await resolveDeliveryLocation(stateInput, cityInput);
+		if ("error" in location) {
+			return res.status(400).json({ message: location.error });
+		}
+		const { state, city } = location;
 
 		const checkout = await prisma.checkout.findFirst({
 			where: { id, userId },
@@ -268,8 +326,7 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 		const pricingSnapshot: PricingSnapshot = {
 			...pricing,
 			shipping_fee_kobo: shippingFee,
-			grand_total_kobo:
-				pricing.items_subtotal_kobo - pricing.discounts_total_kobo + shippingFee + pricing.tax_kobo,
+			grand_total_kobo: computeGrandTotalKobo({ ...pricing, shipping_fee_kobo: shippingFee }),
 		};
 
 		const updatedCheckout = await prisma.checkout.update({
@@ -402,13 +459,7 @@ export const selectShippingOption = async (req: Request, res: Response) => {
 			shipping_fee_kobo: shippingFee,
 		};
 
-		const grandTotal =
-			pricingSnapshot.items_subtotal_kobo -
-			pricingSnapshot.discounts_total_kobo +
-			pricingSnapshot.shipping_fee_kobo +
-			pricingSnapshot.tax_kobo;
-
-		pricingSnapshot.grand_total_kobo = grandTotal;
+		pricingSnapshot.grand_total_kobo = computeGrandTotalKobo(pricingSnapshot);
 
 		const updatedCheckout = await prisma.checkout.update({
 			where: { id: checkout.id },
@@ -489,6 +540,17 @@ export const initializePayment = async (req: Request, res: Response) => {
 
 		if (checkout.cartUpdatedAt && cart.updatedAt.getTime() !== checkout.cartUpdatedAt.getTime()) {
 			return res.status(409).json({ message: "Cart changed. Please reprice checkout." });
+		}
+
+		// A product may have been hidden after the checkout was priced (the cart itself is unchanged).
+		const hiddenItem = await prisma.cartItem.findFirst({
+			where: { cartId: cart.id, product: { isActive: false } },
+			select: { product: { select: { name: true } } },
+		});
+		if (hiddenItem) {
+			return res.status(400).json({
+				message: `${hiddenItem.product.name} is no longer available. Remove it from your cart to continue.`,
+			});
 		}
 
 		if (

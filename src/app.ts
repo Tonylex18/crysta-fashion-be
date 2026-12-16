@@ -1,7 +1,6 @@
 import cookieParser from 'cookie-parser';
 import express from "express";
 import "express-async-errors";
-import path from 'path';
 import bootstrap from './bootstrap';
 import { ENV } from './config/env';
 import { config } from './config/config';
@@ -19,9 +18,6 @@ app.use(express.json({
 	},
 }));
 app.use(cookieParser());
-
-// Serve static files from uploads directory
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
 // Handle Important Configs
 bootstrap.handleCompression(app);

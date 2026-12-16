@@ -11,6 +11,7 @@ import {
   updateShippingSettingsController,
   upsertShippingRateController,
 } from "./shipping.controller";
+import { requireReauth } from "../../shared/middleware/require-reauth";
 
 const shippingRoutes = express.Router();
 
@@ -20,10 +21,10 @@ shippingRoutes.get("/default-fee", getDefaultShippingFeeController);
 
 // Admin
 shippingRoutes.get("/settings", authenticate, requireAdmin, getShippingSettingsController);
-shippingRoutes.put("/settings", authenticate, requireAdmin, updateShippingSettingsController);
+shippingRoutes.put("/settings", authenticate, requireAdmin, requireReauth, updateShippingSettingsController);
 shippingRoutes.get("/rates", authenticate, requireAdmin, listShippingRatesController);
-shippingRoutes.post("/rates", authenticate, requireAdmin, upsertShippingRateController);
-shippingRoutes.delete("/rates/:id", authenticate, requireAdmin, deleteShippingRateController);
+shippingRoutes.post("/rates", authenticate, requireAdmin, requireReauth, upsertShippingRateController);
+shippingRoutes.delete("/rates/:id", authenticate, requireAdmin, requireReauth, deleteShippingRateController);
 shippingRoutes.post("/preview", authenticate, requireAdmin, getShippingPreviewController);
 
 export default shippingRoutes;

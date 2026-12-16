@@ -30,6 +30,8 @@ enum PaymentStatus {
   REFUND_PENDING
   REFUNDED
   REFUND_FAILED
+  // Charged by Paystack, but the order could not be created (e.g. an item sold out).
+  FAILED_FULFILLMENT
 }
 
 enum RefundStatus {
@@ -61,11 +63,20 @@ model User {
   password         String
   passwordHash     String
   name             String?
+  // Unique among verified numbers only: partial index "User_phone_verified_key", created by hand in
+  // migration 20261216170000_unique_verified_phone. Prisma doesn't model it (7.10.1's migrate diff leaves
+  // it alone), but check any generated migration for a DROP INDEX of it before applying.
   phone            String?
+  // Set when the customer confirms the SMS code; cleared whenever the number changes.
+  phoneVerifiedAt  DateTime?
   role             UserRole        @default(USER)
   isEmailVerified  Boolean         @default(false)
   otp              Int?
   otpExpiration    DateTime?
+  tokenVersion     Int             @default(0)
+  // Consecutive failed password checks; reset on success. 5 in a row lock sign-in for 15 minutes.
+  failedLoginCount Int             @default(0)
+  loginLockedUntil DateTime?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 
@@ -81,8 +92,28 @@ model User {
   adminNotificationPreference AdminNotificationPreference?
   adminNotifications AdminNotification[]
   contactMessages   ContactMessage[]
+  refreshTokens     RefreshToken[]
+  verificationCodes VerificationCode[]
 
   @@index([email])
+}
+
+// One row per issued refresh token. Only a SHA-256 hash of the token is stored.
+// Tokens from the same sign-in share a familyId; reusing a rotated token revokes the family.
+model RefreshToken {
+  id        String    @id @default(uuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  familyId  String
+  audience  String
+  tokenHash String    @unique
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+  rotatedAt DateTime?
+  revokedAt DateTime?
+
+  @@index([userId])
+  @@index([familyId])
 }
 
 model Address {
@@ -420,15 +451,15 @@ model OrderPayment {
 
 model Refund {
   id              String       @id @default(uuid())
-  order           Order        @relation(fields: [orderId], references: [id])
-  orderId         String       @unique
-  paymentReference String
+  // Null when the payment never became an order (failed fulfilment refund).
+  order           Order?       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  orderId         String?      @unique
+  // One refund per Paystack payment: guards against double refunds on webhook retries.
+  paymentReference String      @unique
   amountKobo      Int
   status          RefundStatus @default(PENDING)
   createdAt       DateTime     @default(now())
   processedAt     DateTime?
-
-  @@index([paymentReference])
 }
 
 model Payment {
@@ -535,4 +566,49 @@ model AdminNotification {
 
   @@index([userId, isRead, createdAt])
   @@index([type, createdAt])
+}
+
+// Shared rate-limit counters (fixed window), so limits hold across restarts and server instances.
+// key = "<limiter name>:<sha256 of the client key>", so no raw emails or IPs are stored.
+model RateLimitCounter {
+  key     String   @id
+  hits    Int
+  resetAt DateTime @db.Timestamptz(3)
+
+  @@index([resetAt])
+}
+
+/// One row per image uploaded to Cloudinary. Product/Category rows keep the URL; this maps it to
+/// the Cloudinary public_id (needed to delete it) and a content hash (to skip duplicate uploads).
+/// Legacy local /uploads URLs have no row here.
+model StoredImage {
+  id        String   @id @default(uuid())
+  url       String   @unique
+  publicId  String   @unique
+  sha256    String
+  createdAt DateTime @default(now())
+
+  @@index([sha256])
+}
+
+enum VerificationPurpose {
+  PASSWORD_RESET
+  PHONE_VERIFY
+}
+
+/// One active one-time code per user and purpose (a new code replaces the old one).
+/// Only an HMAC of the code is stored; attempts are capped and codes expire.
+model VerificationCode {
+  id        String              @id @default(uuid())
+  userId    String
+  user      User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose   VerificationPurpose
+  /// Where the code was sent (email or phone); a code only works for that target.
+  target    String
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int                 @default(0)
+  createdAt DateTime            @default(now())
+
+  @@unique([userId, purpose])
 }

@@ -6,6 +6,12 @@ const BASE_URL = "https://countriesnow.space/api/v0.1/countries";
 
 const normalizeStateName = (name: string) => name.replace(/\s+State$/i, "").trim();
 
+// Used when the API returns no cities for a state, so re-running the seed
+// always gives the same result. The API has no LGAs for the FCT.
+const FALLBACK_CITIES: Record<string, string[]> = {
+  "Federal Capital Territory": ["Abaji", "Abuja Municipal", "Bwari", "Gwagwalada", "Kuje", "Kwali"],
+};
+
 const fetchStates = async () => {
   const response = await axios.post(`${BASE_URL}/states`, { country: "Nigeria" });
   return (response.data?.data?.states || []) as Array<{
@@ -47,6 +53,9 @@ async function main() {
     } catch (error) {
       console.error(`Failed to fetch LGAs for ${state.name}`);
       lgas = [];
+    }
+    if (lgas.length === 0 && FALLBACK_CITIES[normalizedStateName]) {
+      lgas = FALLBACK_CITIES[normalizedStateName].map((name) => ({ name }));
     }
 
     await prisma.city.deleteMany({ where: { stateId: stateRow.id } });

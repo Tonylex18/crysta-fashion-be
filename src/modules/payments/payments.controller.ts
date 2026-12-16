@@ -5,19 +5,200 @@ import { paystackService } from "./paystack.service";
 import logger from "../../utils/logging";
 import { OrderStatus, PaymentProvider, PaymentStatus, CheckoutStatus, RefundStatus } from "../../generated/prisma/client";
 import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
-import { notifyLowStockProducts, sendOrderConfirmationEmail } from "../notifications/automation.service";
+import {
+	notifyLowStockProducts,
+	sendFailedFulfillmentEmail,
+	sendOrderConfirmationEmail,
+} from "../notifications/automation.service";
+import { mapOrder } from "../customers/order.controller";
 
 const verifyPaystackSignature = (rawBody: Buffer, signature: string | string[] | undefined) => {
-	if (!signature) {
+	const secret = process.env.PAYSTACK_SECRET_KEY;
+	if (!secret || typeof signature !== "string" || !signature) {
 		return false;
 	}
 
-	const hash = crypto
-		.createHmac("sha512", process.env.PAYSTACK_SECRET_KEY as string)
-		.update(rawBody)
-		.digest("hex");
+	const expected = Buffer.from(crypto.createHmac("sha512", secret).update(rawBody).digest("hex"), "utf8");
+	const received = Buffer.from(signature, "utf8");
 
-	return hash === signature;
+	return expected.length === received.length && crypto.timingSafeEqual(expected, received);
+};
+
+const EXPECTED_CURRENCY = "NGN";
+
+/**
+ * A payment that can never be fulfilled as-is (unknown reference, wrong amount or
+ * currency). Retrying won't help, so the webhook acknowledges it and admins are alerted.
+ */
+class PaymentMismatchError extends Error {
+	constructor(message: string, public readonly details: Record<string, unknown> = {}) {
+		super(message);
+		this.name = "PaymentMismatchError";
+	}
+}
+
+/**
+ * Checks Paystack's verified transaction against what we stored when the payment was
+ * initialised. Never trusts amounts from the client or from the webhook body.
+ */
+const assertPaystackMatchesCheckout = (
+	paystackData: any,
+	reference: string,
+	checkout: { id: string; pricing: { grandTotalKobo: number } },
+) => {
+	const details = {
+		reference,
+		checkoutId: checkout.id,
+		expectedAmountKobo: checkout.pricing.grandTotalKobo,
+		paidAmountKobo: paystackData?.amount,
+		paidCurrency: paystackData?.currency,
+	};
+
+	if (paystackData?.status !== "success") {
+		throw new PaymentMismatchError("Paystack transaction is not successful", details);
+	}
+	if (paystackData?.reference !== reference) {
+		throw new PaymentMismatchError("Paystack reference mismatch", details);
+	}
+	if (!Number.isInteger(paystackData?.amount) || paystackData.amount !== checkout.pricing.grandTotalKobo) {
+		throw new PaymentMismatchError("Paystack amount mismatch", details);
+	}
+	if (paystackData?.currency !== EXPECTED_CURRENCY) {
+		throw new PaymentMismatchError("Paystack currency mismatch", details);
+	}
+	const metadataCheckoutId = paystackData?.metadata?.checkout_id;
+	if (metadataCheckoutId && metadataCheckoutId !== checkout.id) {
+		throw new PaymentMismatchError("Paystack metadata checkout mismatch", details);
+	}
+};
+
+const reportPaymentMismatch = async (error: PaymentMismatchError) => {
+	logger.errors.error(`Paystack payment mismatch: ${error.message} ${JSON.stringify(error.details)}`);
+	try {
+		await createAdminNotificationsForChannel("newOrders", {
+			type: "payment_mismatch",
+			title: "Payment needs review",
+			message: `A Paystack payment (${String(error.details.reference)}) could not be matched to its checkout: ${error.message}. The customer may have been charged without an order.`,
+			link: "/orders",
+			metadata: JSON.parse(JSON.stringify(error.details)),
+		});
+	} catch (notifyError: any) {
+		logger.errors.error(`Failed to notify admins of payment mismatch: ${notifyError?.message}`);
+	}
+};
+
+/**
+ * Paystack charged the customer (and the amount matched), but the order can't be created,
+ * e.g. an item sold out. Retrying won't help: the payment is refunded instead.
+ */
+class FulfillmentError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "FulfillmentError";
+	}
+}
+
+/**
+ * Records the failed fulfilment, refunds the full Paystack charge, and tells the admins and
+ * the customer. Idempotent: the unique Refund.paymentReference means webhook retries and the
+ * verify endpoint can't refund the same payment twice.
+ */
+const handleFailedFulfillment = async (reference: string, paystackData: any, error: FulfillmentError) => {
+	const checkout = await prisma.checkout.findFirst({
+		where: { paystackReference: reference },
+		include: { user: { select: { id: true, name: true, email: true } } },
+	});
+	if (!checkout) {
+		throw new PaymentMismatchError("No checkout found for Paystack reference", { reference });
+	}
+
+	const amountKobo: number = paystackData.amount;
+	const email: string = checkout.user?.email || paystackData?.customer?.email;
+	const paidAt = paystackData.paid_at ? new Date(paystackData.paid_at) : new Date();
+	const metadata = { fulfillmentFailure: { reason: error.message, at: new Date().toISOString() } };
+
+	try {
+		await prisma.$transaction(async (tx: any) => {
+			// Claims the refund for this reference; a second attempt fails here with P2002.
+			await tx.refund.create({
+				data: { paymentReference: reference, amountKobo, status: RefundStatus.PENDING },
+			});
+			await tx.payment.upsert({
+				where: { reference },
+				create: {
+					userId: checkout.userId,
+					email,
+					reference,
+					paystackReference: reference,
+					amountKobo,
+					currency: EXPECTED_CURRENCY,
+					status: PaymentStatus.FAILED_FULFILLMENT,
+					paidAt,
+					metadata,
+					paystackResponse: paystackData,
+				},
+				update: { status: PaymentStatus.FAILED_FULFILLMENT, paidAt, metadata, paystackResponse: paystackData },
+			});
+			await tx.checkout.update({
+				where: { id: checkout.id },
+				data: { status: CheckoutStatus.EXPIRED },
+			});
+		});
+	} catch (claimError: any) {
+		if (claimError?.code === "P2002") {
+			logger.general.info(`fulfillment.failed already handled ${reference}`);
+			return { refundStarted: true, amountKobo, alreadyHandled: true };
+		}
+		throw claimError;
+	}
+
+	logger.errors.error(`fulfillment.failed ${reference}: ${error.message}`);
+
+	let refundStarted = false;
+	try {
+		await paystackService.refundTransaction({ transaction: reference });
+		refundStarted = true;
+		logger.general.info(`refund.initiated (no order) ${reference}`);
+	} catch (refundError: any) {
+		logger.errors.error(`refund.failed (no order) ${reference}: ${refundError?.message}`);
+	}
+
+	// Only move on from FAILED_FULFILLMENT, so a refund.processed webhook that already
+	// marked the payment REFUNDED is never overwritten.
+	await prisma.$transaction([
+		prisma.payment.updateMany({
+			where: { reference, status: PaymentStatus.FAILED_FULFILLMENT },
+			data: { status: refundStarted ? PaymentStatus.REFUND_PENDING : PaymentStatus.REFUND_FAILED },
+		}),
+		prisma.refund.updateMany({
+			where: { paymentReference: reference, status: RefundStatus.PENDING },
+			data: refundStarted ? {} : { status: RefundStatus.FAILED, processedAt: new Date() },
+		}),
+	]);
+
+	try {
+		await createAdminNotificationsForChannel("newOrders", {
+			type: refundStarted ? "payment_refunded_unfulfilled" : "payment_refund_failed",
+			title: refundStarted ? "Paid order could not be fulfilled" : "Refund needed: paid order not fulfilled",
+			message: refundStarted
+				? `Payment ${reference} was charged but no order was created (${error.message}). A full refund has been started automatically.`
+				: `Payment ${reference} was charged but no order was created (${error.message}). The automatic refund FAILED: refund it manually in Paystack.`,
+			link: "/orders",
+			metadata: { reference, checkoutId: checkout.id, amountKobo, reason: error.message, refundStarted },
+		});
+	} catch (notifyError: any) {
+		logger.errors.error(`Failed to notify admins of failed fulfilment ${reference}: ${notifyError?.message}`);
+	}
+
+	if (email) {
+		try {
+			await sendFailedFulfillmentEmail({ email, name: checkout.user?.name, reference, amountKobo, refundStarted });
+		} catch (mailError: any) {
+			logger.errors.error(`Failed to email customer about failed fulfilment ${reference}: ${mailError?.message}`);
+		}
+	}
+
+	return { refundStarted, amountKobo, alreadyHandled: false };
 };
 
 const isRetryableError = (error: any) => {
@@ -40,7 +221,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 			});
 
 			if (!checkout) {
-				throw new Error("Checkout not found");
+				throw new PaymentMismatchError("No checkout found for Paystack reference", { reference });
 			}
 
 			const existingOrder = await tx.order.findFirst({
@@ -55,20 +236,21 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 				return { order: existingOrder, wasCreated: false };
 			}
 
-			if (!checkout.shippingAddress) {
-				throw new Error("Checkout missing shipping address");
+			// Already refunded after a failed fulfilment: never turn it into an order later
+			// (e.g. after a restock), or the customer would get the goods and their money back.
+			const priorRefund = await tx.refund.findUnique({ where: { paymentReference: reference } });
+			if (priorRefund) {
+				throw new FulfillmentError("Payment was already refunded after a failed fulfilment");
 			}
 
 			if (!checkout.pricing) {
 				throw new Error("Checkout pricing missing");
 			}
 
-			const amountMatches =
-				paystackData.amount === checkout.pricing.grandTotalKobo &&
-				String(paystackData.currency || "NGN") === "NGN";
+			assertPaystackMatchesCheckout(paystackData, reference, checkout);
 
-			if (!amountMatches) {
-				throw new Error("Paystack amount mismatch");
+			if (!checkout.shippingAddress) {
+				throw new FulfillmentError("Checkout missing shipping address");
 			}
 
 			const paystackEmail =
@@ -91,8 +273,8 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 					email: paystackEmail,
 					reference,
 					paystackReference: reference,
-					amountKobo: paystackData.amount,
-					currency: paystackData.currency || "NGN",
+					amountKobo: checkout.pricing.grandTotalKobo,
+					currency: EXPECTED_CURRENCY,
 					status: PaymentStatus.SUCCESS,
 					paidAt: paystackData.paid_at ? new Date(paystackData.paid_at) : new Date(),
 					paystackResponse: paystackData,
@@ -106,7 +288,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 
 			for (const item of checkout.items) {
 				if (!item.productId) {
-					throw new Error("Checkout item is missing product reference");
+					throw new FulfillmentError("A product in the order no longer exists");
 				}
 				const res = await tx.product.updateMany({
 					where: { id: item.productId, stock: { gte: item.quantity } },
@@ -114,7 +296,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 				});
 
 				if (res.count === 0) {
-					throw new Error("Insufficient stock for one or more items");
+					throw new FulfillmentError("Insufficient stock for one or more items");
 				}
 			}
 
@@ -162,7 +344,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 						},
 					},
 				},
-				include: { items: true, address: true, totals: true, payment: true, user: true },
+				include: { items: true, address: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
 			});
 
 			await tx.payment.update({
@@ -224,7 +406,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 				logger.general.info(`txn.duplicate finalizeOrder ${reference}`);
 				return await prisma.order.findFirst({
 					where: { payment: { reference } },
-					include: { items: true, address: true, totals: true, payment: true, user: true },
+					include: { items: true, address: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
 				});
 			}
 			if (isRetryableError(error) && attempt < 3) {
@@ -257,12 +439,26 @@ export const paystackWebhook = async (req: Request, res: Response) => {
 				return res.status(200).json({ message: "Missing reference" });
 			}
 
+			// Never trust the webhook body: re-fetch the transaction from Paystack.
 			const paystackData = await paystackService.verifyTransaction(reference);
 			if (paystackData.status !== "success") {
 				return res.status(200).json({ message: "Payment not successful" });
 			}
 
-			await finalizeOrder(reference, paystackData);
+			try {
+				await finalizeOrder(reference, paystackData);
+			} catch (error: any) {
+				if (error instanceof PaymentMismatchError) {
+					await reportPaymentMismatch(error);
+					return res.status(200).json({ message: "Payment flagged for review" });
+				}
+				if (error instanceof FulfillmentError) {
+					// 200 so Paystack stops retrying; the refund is already handled (and idempotent).
+					await handleFailedFulfillment(reference, paystackData, error);
+					return res.status(200).json({ message: "Order could not be fulfilled; refund handled" });
+				}
+				throw error;
+			}
 		}
 
 		if (event.event === "refund.processed" || event.event === "refund.failed") {
@@ -313,8 +509,10 @@ export const paystackWebhook = async (req: Request, res: Response) => {
 
 		return res.status(200).json({ message: "Webhook processed" });
 	} catch (error: any) {
+		// Transient failure (DB, network): respond 500 so Paystack retries the webhook
+		// instead of leaving a paid checkout without an order. finalizeOrder is idempotent.
 		logger.errors.error(`Paystack webhook error: ${error.message}`);
-		return res.status(200).json({ message: "Webhook processed" });
+		return res.status(500).json({ message: "Webhook processing failed" });
 	}
 };
 
@@ -338,7 +536,7 @@ export const verifyPayment = async (req: Request, res: Response) => {
 			include: { items: true, address: true, totals: true, payment: true },
 		});
 		if (existingOrder) {
-			return res.status(200).json({ status: "success", order: existingOrder });
+			return res.status(200).json({ status: "success", order: mapOrder(existingOrder) });
 		}
 
 		const checkout = await prisma.checkout.findFirst({
@@ -356,7 +554,26 @@ export const verifyPayment = async (req: Request, res: Response) => {
 			return res.status(200).json({ status: paystackData.status || "pending" });
 		}
 
-		await finalizeOrder(reference, paystackData);
+		try {
+			await finalizeOrder(reference, paystackData);
+		} catch (error: any) {
+			if (error instanceof PaymentMismatchError) {
+				await reportPaymentMismatch(error);
+				return res.status(409).json({
+					status: "review",
+					message: "We couldn't match this payment to your order. Our team has been notified and will contact you.",
+				});
+			}
+			if (error instanceof FulfillmentError) {
+				await handleFailedFulfillment(reference, paystackData, error);
+				return res.status(409).json({
+					status: "refunded",
+					message:
+						"We couldn't complete your order because an item is no longer available. Your payment is being refunded in full, and we've emailed you the details.",
+				});
+			}
+			throw error;
+		}
 
 		const order = await prisma.order.findFirst({
 			where: {
@@ -370,9 +587,9 @@ export const verifyPayment = async (req: Request, res: Response) => {
 			return res.status(202).json({ status: "processing" });
 		}
 
-		return res.status(200).json({ status: "success", order });
+		return res.status(200).json({ status: "success", order: mapOrder(order) });
 	} catch (error: any) {
 		logger.errors.error(`Paystack verify error: ${error.message}`);
-		return res.status(500).json({ message: error.message || "Failed to verify payment" });
+		return res.status(500).json({ message: "Failed to verify payment" });
 	}
 };

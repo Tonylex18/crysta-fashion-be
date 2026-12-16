@@ -1,15 +1,19 @@
 import { Request, Response } from "express";
 import validator from "validator";
 import { generateOtp } from "../../utils/otpGenerate/otp.generate";
-import { hashPassword } from "../../utils/password.util.spec";
-import jwt from "jsonwebtoken";
+import { hashPassword } from "../../utils/password.util";
 import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import comparePasswords from "../../utils/compare-password/compare-password.handler";
 import { prisma } from "../../utils/prisma";
+import { clearFailedLogins, isLoginLocked, loginLockedBody, recordFailedLogin } from "../../utils/login-guard";
+import { issueSession, refreshSession, revokeSessions, signOutSession } from "../../utils/auth-session";
+import { EMAIL_NOT_VERIFIED_CODE, emailNotVerifiedBody } from "../../shared/middleware/require-verified-email";
 import type { Prisma } from "../../generated/prisma/client";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { subscribeEmailToNewsletter } from "../notifications/automation.service";
+import { EMPTY_ORDER_STATS, getCustomerOrderStats } from "./customer-stats";
+import { INVALID_PHONE_MESSAGE, normalizeNigerianPhone } from "../../utils/phone";
 
 const normalizeDeliveryField = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -132,46 +136,53 @@ export const UserLogin = async (req: Request, res: Response) => {
       });
     }
 
-    if (!user.isEmailVerified) {
-      return res.status(403).json({
-        success: false,
-        message: "Email not verified. Please verify your email to login.",
-      });
+    if (isLoginLocked(user)) {
+      return res.status(429).json(loginLockedBody);
     }
 
     const isPasswordMatch = await comparePasswords(password, user.password);
     if (!isPasswordMatch) {
+      await recordFailedLogin(user.id);
       return res.status(401).json({
         success: false,
         message: "Invalid credentials",
       });
     }
+    await clearFailedLogins(user);
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
+    // Checked after the password so only the account owner learns it is unverified. The right password
+    // proves ownership, so a fresh code is sent here (no captcha needed), unless the last one is still valid.
+    if (!user.isEmailVerified) {
+      const hasValidCode = !!user.otpExpiration && user.otpExpiration.getTime() > Date.now();
+      let otpSent = false;
+      if (!hasValidCode) {
+        try {
+          await sendNewVerificationCode(user);
+          otpSent = true;
+        } catch (error: any) {
+          console.error("Could not send verification code at login:", error?.message);
+        }
+      }
+      return res.status(403).json({ ...emailNotVerifiedBody(user.email), otpSent });
     }
 
-    const tokenPayload = {
-      id: user.id,
-      role: (user.role as Role) || Role.USER,
-      email: user.email,
-    };
+    const session = await issueSession(res, user, "user");
 
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
+    const {
+      password: _password,
+      passwordHash: _passwordHash,
+      otp,
+      otpExpiration,
+      tokenVersion,
+      failedLoginCount: _failedLoginCount,
+      loginLockedUntil: _loginLockedUntil,
+      ...safeUser
+    } = user;
 
-    const tokenOptions = {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-    };
-
-    const { password: _password, passwordHash: _passwordHash, otp, otpExpiration, ...safeUser } = user;
-
-    return res.status(200).cookie("accessToken", accessToken, tokenOptions).json({
+    return res.status(200).json({
       success: true,
       message: "Login successful",
-      accessToken,
+      ...session,
       user: safeUser,
     });
   } catch (error: any) {
@@ -189,10 +200,19 @@ export const UserSignUP = async (req: Request, res: Response) => {
   try {
     const { name, email, password } = req.body;
 
-    if (!name || !email || !password) {
+    if (!name || !email || !password || !req.body.phone) {
       return res.status(400).json({
         success: false,
         message: "Please provide all data",
+      });
+    }
+
+    // Stored unverified; the customer confirms it by SMS after signing in.
+    const phone = normalizeNigerianPhone(req.body.phone);
+    if (!phone) {
+      return res.status(400).json({
+        success: false,
+        message: INVALID_PHONE_MESSAGE,
       });
     }
 
@@ -225,6 +245,7 @@ export const UserSignUP = async (req: Request, res: Response) => {
       data: {
         name,
         email,
+        phone,
         password: hashedPassword,
         passwordHash: hashedPassword,
         otp,
@@ -240,26 +261,8 @@ export const UserSignUP = async (req: Request, res: Response) => {
       source: "account_signup",
     });
 
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    const tokenPayload = {
-      id: newUser.id,
-      role: (newUser.role as Role) || Role.USER,
-      email: newUser.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    res.cookie("accessToken", accessToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "strict" as const,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
-
+    // No session yet: the account can't sign in, shop or check out until the email OTP
+    // is verified. POST /api/user/verify-user-mail issues the session.
     const subject = "Email Verification OTP";
     const text = `Your OTP for email verification is: ${otp}`;
     const html = renderOtpEmailTemplate({
@@ -273,15 +276,23 @@ export const UserSignUP = async (req: Request, res: Response) => {
     });
     await sendEmail(email, subject, text, html);
 
-    const { password: _password, passwordHash: _passwordHash, ...safeUser } = newUser;
+    const {
+      password: _password,
+      passwordHash: _passwordHash,
+      otp: _otp,
+      otpExpiration: _otpExpiration,
+      tokenVersion: _tokenVersion,
+      failedLoginCount: _failedLoginCount,
+      loginLockedUntil: _loginLockedUntil,
+      ...safeUser
+    } = newUser;
 
-    console.log("New user token:", otp);
-
-    return res.status(201).json({ 
+    return res.status(201).json({
       success: true,
+      code: EMAIL_NOT_VERIFIED_CODE,
+      requiresVerification: true,
       message: "Registration successful. Please verify your email with the OTP sent to your email.",
-      otp,
-      accessToken,
+      email: safeUser.email,
       user: safeUser,
     });
     
@@ -322,7 +333,7 @@ export const verifyEmail = async (req: Request, res: Response) => {
       user.otpExpiration &&
       new Date(user.otpExpiration).getTime() > Date.now()
     ) {
-      await prisma.user.update({
+      const verifiedUser = await prisma.user.update({
         where: { id: user.id },
         data: {
           isEmailVerified: true,
@@ -331,9 +342,24 @@ export const verifyEmail = async (req: Request, res: Response) => {
         },
       });
 
+      // Verification is what signs a new customer in.
+      const session = await issueSession(res, verifiedUser, "user");
+      const {
+        password: _password,
+        passwordHash: _passwordHash,
+        otp: _otp,
+        otpExpiration: _otpExpiration,
+        tokenVersion: _tokenVersion,
+        failedLoginCount: _failedLoginCount,
+        loginLockedUntil: _loginLockedUntil,
+        ...safeUser
+      } = verifiedUser;
+
       return res.status(200).json({
         success: true,
         message: "Email verified successfully!",
+        ...session,
+        user: safeUser,
       });
     }
 
@@ -350,6 +376,33 @@ export const verifyEmail = async (req: Request, res: Response) => {
   }
 };
 
+// Stores a fresh one-time code for the user and emails it.
+const sendNewVerificationCode = async (user: { id: string; email: string }) => {
+  const { newOtp, otpExpiration } = generateOtp();
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      otp: newOtp,
+      otpExpiration,
+    },
+  });
+
+  const subject = "New OTP for Email Verification";
+  const text = `Your new OTP for email verification is: ${newOtp}`;
+  const html = renderOtpEmailTemplate({
+    title: "Your new verification code",
+    summary: "A fresh verification code was requested for your Crysta account.",
+    otp: newOtp,
+    action: {
+      label: "Continue verification",
+      url: process.env.FRONTEND_URL || "http://localhost:5173",
+    },
+  });
+
+  await sendEmail(user.email, subject, text, html);
+};
+
 // Request new Otp
 export const requestNewOTP = async (req: Request, res: Response) => {
   const { email } = req.body;
@@ -364,34 +417,11 @@ export const requestNewOTP = async (req: Request, res: Response) => {
       });
     }
 
-    const { newOtp, otpExpiration } = generateOtp();
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        otp: newOtp,
-        otpExpiration,
-      },
-    });
-
-    const subject = "New OTP for Email Verification";
-    const text = `Your new OTP for email verification is: ${newOtp}`;
-    const html = renderOtpEmailTemplate({
-      title: "Your new verification code",
-      summary: "A fresh verification code was requested for your Crysta account.",
-      otp: newOtp,
-      action: {
-        label: "Continue verification",
-        url: process.env.FRONTEND_URL || "http://localhost:5173",
-      },
-    });
-
-    await sendEmail(user.email, subject, text, html);
+    await sendNewVerificationCode(user);
 
     return res.status(200).json({
       success: true,
       message: "A new OTP has been generated and sent to your email.",
-      newOtp,
     });
   } catch (error: any) {
     console.error(error);
@@ -406,7 +436,9 @@ export const requestNewOTP = async (req: Request, res: Response) => {
 // Get all Users
 export const getAllUsers = async (_req: Request, res: Response) => {
   try {
+    // Customers only: admin accounts are not shoppers and stay off the Customers page.
     const users = await prisma.user.findMany({
+      where: { role: "USER" },
       select: {
         id: true,
         email: true,
@@ -419,23 +451,18 @@ export const getAllUsers = async (_req: Request, res: Response) => {
       },
     });
 
-    if (users.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "No user found",
-      });
-    }
+    // Order count, total spent and average order value (kobo) for every listed user, in one query.
+    const stats = await getCustomerOrderStats(users.map((user) => user.id));
 
     return res.status(200).json({
       success: true,
-      data: users,
+      data: users.map((user) => ({ ...user, ...(stats.get(user.id) ?? EMPTY_ORDER_STATS) })),
     });
   } catch (error: any) {
     console.error("Error fetching user:", error);
     return res.status(500).json({
       success: false,
       message: "An error occurred while fetching user",
-      error: error.message,
     });
   }
 };
@@ -466,16 +493,17 @@ export const getaUser = async (req: Request, res: Response) => {
       });
     }
 
+    const stats = await getCustomerOrderStats([user.id]);
+
     return res.status(200).json({
       success: true,
-      data: user,
+      data: { ...user, ...(stats.get(user.id) ?? EMPTY_ORDER_STATS) },
     });
   } catch (error: any) {
     console.error("Error fetching user:", error);
     return res.status(500).json({
       success: false,
       message: "An error occurred while fetching the user",
-      error: error.message,
     });
   }
 };
@@ -499,6 +527,7 @@ export const getUserProfile = async (req: Request, res: Response) => {
         email: true,
         name: true,
         phone: true,
+        phoneVerifiedAt: true,
         role: true,
         isEmailVerified: true,
         createdAt: true,
@@ -513,16 +542,17 @@ export const getUserProfile = async (req: Request, res: Response) => {
       });
     }
 
+    const { phoneVerifiedAt, ...profile } = user;
     return res.status(200).json({
       success: true,
-      user,
+      // phoneVerified drives the storefront's "Verify your phone number" banner.
+      user: { ...profile, phoneVerified: Boolean(phoneVerifiedAt) },
     });
   } catch (error: any) {
     console.error("Get profile error:", error);
     return res.status(500).json({
       success: false,
       message: "An error occurred getting user profile",
-      error: error.message,
     });
   }
 };
@@ -590,9 +620,14 @@ export const updateUserPassword = async (req: Request, res: Response) => {
       },
     });
 
+    // A password change signs out every device, then starts a fresh session for this one.
+    await revokeSessions(userId);
+    const session = await issueSession(res, user, "user");
+
     return res.status(200).json({
       success: true,
       message: "Password updated successfully",
+      ...session,
     });
   } catch (error: any) {
     console.error("Update password error:", error);
@@ -604,72 +639,11 @@ export const updateUserPassword = async (req: Request, res: Response) => {
   }
 };
 
-// Refresh token
-export const refreshToken = async (req: Request, res: Response) => {
-  try {
-    const authHeader = req.headers["authorization"];
-    const token = authHeader && authHeader.split(" ")[1];
+// POST /api/user/auth/refresh: rotates the refresh cookie and returns a new access token
+export const refreshToken = refreshSession("user");
 
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        message: "No token provided",
-      });
-    }
-
-    const jwtSecret = process.env.JWT_SECRET;
-    if (!jwtSecret) {
-      throw new Error("JWT secret is not set in environment variables");
-    }
-
-    let decoded: any;
-    try {
-      decoded = jwt.verify(token, jwtSecret, { ignoreExpiration: true });
-    } catch (_error) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid token",
-      });
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.id },
-    });
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found",
-      });
-    }
-
-    const tokenPayload = {
-      id: user.id,
-      role: (user.role as Role) || Role.USER,
-      email: user.email,
-    };
-
-    const accessToken = jwt.sign(tokenPayload, jwtSecret, { expiresIn: "7d" });
-
-    return res.status(200).json({
-      success: true,
-      accessToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        created_at: user.createdAt,
-      },
-    });
-  } catch (error: any) {
-    console.error("Refresh token error:", error);
-    return res.status(500).json({
-      success: false,
-      message: "An error occurred refreshing token",
-      error: error.message,
-    });
-  }
-};
+// POST /api/user/auth/signout: ends this session (its refresh-token family) and clears the cookie
+export const userSignout = signOutSession("user");
 
 // Delivery Information
 export const addDeliveryInformation = async (req: Request, res: Response) => {
@@ -792,10 +766,11 @@ export const getDeliveryInformation = async (req: Request, res: Response) => {
       where: { userId },
     });
 
+    // Having no saved delivery details yet is a normal state, not an error.
     if (!deliveryInfo) {
-      return res.status(404).json({
-        success: false,
-        message: "No delivery information found",
+      return res.status(200).json({
+        success: true,
+        data: null,
       });
     }
 
@@ -1005,6 +980,7 @@ export const userController = {
   getUserProfile,
   updateUserPassword,
   refreshToken,
+  userSignout,
   addDeliveryInformation,
   getDeliveryInformation,
   updateDeliveryInformation,
