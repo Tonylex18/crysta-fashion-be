@@ -77,7 +77,8 @@ export const clearContentCache = () => cache.clear();
 
 // ---- Audit log -------------------------------------------------------------------------------
 
-type Actor = { id: string; email: string };
+/** id is null for the seed script. */
+type Actor = { id: string | null; email: string };
 
 /** Fields whose values differ, as { field: { before, after } }. */
 export const changedFields = (before: Record<string, unknown> | null, after: Record<string, unknown>) => {
