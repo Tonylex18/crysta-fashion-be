@@ -20,7 +20,21 @@ vi.mock("../../utils/sendMail/nodeMailer", () => ({
 	}),
 }));
 
+// Admin notifications go through the real service unless a test makes the write fail.
+let failNotifications = false;
+vi.mock("../notifications/admin-notification.service", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../notifications/admin-notification.service")>();
+	return {
+		...actual,
+		createAdminNotificationsForChannel: vi.fn(async (...args: Parameters<typeof actual.createAdminNotificationsForChannel>) => {
+			if (failNotifications) throw new Error("simulated notification write failure");
+			return actual.createAdminNotificationsForChannel(...args);
+		}),
+	};
+});
+
 import { app } from "../../app";
+import logger from "../../utils/logging";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
 
@@ -167,6 +181,30 @@ describe("Paystack charge.success webhook", () => {
 		}
 
 		await expectSingleOrder(reference, product.id, checkout.id);
+	});
+
+	it("still acknowledges the webhook with one order when the admin notification write fails", async () => {
+		const { product, checkout, reference } = await createPaidCheckout("notify-fails");
+		const logged = vi.spyOn(logger.errors, "error");
+		const emailsBefore = sent.filter((m) => m.to === customerEmail).length;
+		failNotifications = true;
+		try {
+			const res = await sendWebhook(reference);
+			expect(res.status).toBe(200);
+		} finally {
+			failNotifications = false;
+		}
+
+		const order = await expectSingleOrder(reference, product.id, checkout.id);
+		// The failure is logged with the order id, and the steps around it still ran.
+		const messages = logged.mock.calls.map((call) => String(call[0]));
+		logged.mockRestore();
+		expect(messages.some((m) => m.includes("new order notification") && m.includes(order.id))).toBe(true);
+		expect(sent.filter((m) => m.to === customerEmail).length).toBe(emailsBefore + 1);
+
+		// A retry from Paystack is still a no-op.
+		expect((await sendWebhook(reference)).status).toBe(200);
+		expect(await ordersFor(reference)).toHaveLength(1);
 	});
 
 	it("ignores a webhook with a bad signature", async () => {

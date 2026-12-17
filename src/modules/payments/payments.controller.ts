@@ -372,32 +372,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 			const result = await execute();
 
 			if (result.wasCreated) {
-				await sendOrderConfirmationEmail(result.order);
-				await createAdminNotificationsForChannel("newOrders", {
-					type: "new_order",
-					title: "New order received",
-					message: `Order ${result.order.id.slice(-8).toUpperCase()} has been placed successfully.`,
-					link: "/orders",
-					metadata: { orderId: result.order.id, reference },
-				});
-
-				const lowStockProducts = await notifyLowStockProducts(
-					(result.order.items || [])
-						.map((item: any) => item.productId)
-						.filter(Boolean),
-				);
-
-				await Promise.all(
-					lowStockProducts.map((product) =>
-						createAdminNotificationsForChannel("lowStockAlerts", {
-							type: "low_stock",
-							title: "Low stock alert",
-							message: `${product.name} is low in stock (${product.stock} left).`,
-							link: "/products",
-							metadata: { productId: product.id, stock: product.stock },
-						}),
-					),
-				);
+				await afterOrderCreated(result.order, reference);
 			}
 
 			return result.order;
@@ -418,6 +393,50 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 			throw error;
 		}
 	}
+};
+
+/**
+ * Runs once the order is committed. Each step is best effort: a failure (e.g. an admin account
+ * deleted mid-notification) is logged with the order id and never fails the webhook. The order
+ * already exists, so a non-200 would only make Paystack retry and skip the remaining steps.
+ */
+const afterOrderCreated = async (order: any, reference: string) => {
+	const step = async (name: string, run: () => Promise<unknown>) => {
+		try {
+			await run();
+		} catch (error: any) {
+			logger.errors.error(`After-order step "${name}" failed for order ${order.id} (${reference}): ${error?.message}`);
+		}
+	};
+
+	await step("confirmation email", () => sendOrderConfirmationEmail(order));
+	await step("new order notification", () =>
+		createAdminNotificationsForChannel("newOrders", {
+			type: "new_order",
+			title: "New order received",
+			message: `Order ${order.id.slice(-8).toUpperCase()} has been placed successfully.`,
+			link: "/orders",
+			metadata: { orderId: order.id, reference },
+		}),
+	);
+
+	let lowStockProducts: Awaited<ReturnType<typeof notifyLowStockProducts>> = [];
+	await step("low stock check", async () => {
+		lowStockProducts = await notifyLowStockProducts((order.items || []).map((item: any) => item.productId).filter(Boolean));
+	});
+	await Promise.all(
+		lowStockProducts.map((product) =>
+			step(`low stock notification ${product.id}`, () =>
+				createAdminNotificationsForChannel("lowStockAlerts", {
+					type: "low_stock",
+					title: "Low stock alert",
+					message: `${product.name} is low in stock (${product.stock} left).`,
+					link: "/products",
+					metadata: { productId: product.id, stock: product.stock },
+				}),
+			),
+		),
+	);
 };
 
 export const paystackWebhook = async (req: Request, res: Response) => {
