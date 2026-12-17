@@ -283,4 +283,32 @@ describe("flash-sale totals", () => {
 			activeSale = null;
 		}
 	});
+
+	it("shows the same sale price in the carousels as checkout charges", async () => {
+		const shopper = await createShopper();
+		const product = await createProduct("carousel");
+		const now = Date.now();
+		activeSale = {
+			id: "test-sale",
+			title: "Pricing test sale",
+			discountPercentage: 15,
+			startsAt: new Date(now - 1000),
+			endsAt: new Date(now + 60_000),
+			isEnabled: true,
+			createdAt: new Date(now),
+			updatedAt: new Date(now),
+		};
+		try {
+			const carousel = await request(app).get("/api/products/by-ids").query({ ids: product.id });
+			const shown = carousel.body.data[0].display_price_kobo;
+
+			const checkoutId = await startWith(shopper, product.id, 1);
+			expect((await shopper.post(`/api/checkout/${checkoutId}/address`, address(ratedState))).status).toBe(200);
+			const items = await prisma.checkoutItem.findMany({ where: { checkoutId } });
+			expect(items.map((i) => i.priceKobo)).toEqual([shown]);
+			expect(shown).toBe(Math.round(PRICE_KOBO * 0.85));
+		} finally {
+			activeSale = null;
+		}
+	});
 });

@@ -60,7 +60,7 @@ const mapCategory = (category: any) =>
       }
     : undefined;
 
-const mapProduct = (product: any, flashSale?: any) => {
+export const mapProduct = (product: any, flashSale?: any) => {
   const pricing = getProductPricing(product, flashSale);
   const stockStatus = computeStockStatus(product.stock);
 
