@@ -128,6 +128,10 @@ export const DEFAULT_SECTIONS: Array<{ type: SectionType; config: unknown }> = [
 		},
 	},
 	{
+		type: "RECOMMENDED",
+		config: { eyebrow: "Picked for you", heading: "Recommended for you", intro: "", fallbackHeading: "Popular picks" },
+	},
+	{
 		type: "TOP_RATED",
 		config: {
 			eyebrow: "Customer favourites",
@@ -137,6 +141,7 @@ export const DEFAULT_SECTIONS: Array<{ type: SectionType; config: unknown }> = [
 	},
 	{ type: "PRODUCTS", config: { eyebrow: "", heading: "Featured Products", intro: "" } },
 	{ type: "FLASH_SALE", config: {} },
+	{ type: "BASED_ON_SEARCH", config: { eyebrow: "", heading: "Based on your search", intro: "" } },
 	{ type: "NEW_ARRIVALS", config: { eyebrow: "Fresh picks", heading: "New Arrivals", intro: "" } },
 	{
 		// Was "Repair Services" / "Up to 70% Off – All t-Shirts & Accessories", which didn't match

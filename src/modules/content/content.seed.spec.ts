@@ -91,4 +91,26 @@ describe("content seed", () => {
 			expect(formatSeedReport(report)).toMatch(/^Added 1:/);
 		});
 	});
+
+	it("lays out a fresh homepage in the designed order, and adds a new section after the existing ones", async () => {
+		await inRolledBackTransaction(async (tx) => {
+			await tx.homeSection.deleteMany();
+			await seedContent(tx);
+			const fresh = await tx.homeSection.findMany({ orderBy: { order: "asc" }, select: { type: true, order: true } });
+			expect(fresh.map((s) => s.type)).toEqual(DEFAULT_SECTIONS.map((s) => s.type));
+			expect(fresh.map((s) => s.order)).toEqual(DEFAULT_SECTIONS.map((_, i) => i));
+
+			// An existing homepage the admin rearranged, from before the section types existed.
+			await tx.homeSection.deleteMany({ where: { type: { in: ["RECOMMENDED", "BASED_ON_SEARCH"] } } });
+			await tx.homeSection.update({ where: { type: "BRAND_STORY" }, data: { order: 50 } });
+			const before = await tx.homeSection.findMany({ orderBy: { type: "asc" }, select: { type: true, order: true } });
+
+			const report = await seedContent(tx);
+			expect(report.added).toEqual(["homepage section RECOMMENDED (published)", "homepage section BASED_ON_SEARCH (published)"]);
+			const after = await tx.homeSection.findMany({ orderBy: { order: "asc" }, select: { type: true, order: true } });
+			expect(after.slice(-2)).toEqual([{ type: "RECOMMENDED", order: 51 }, { type: "BASED_ON_SEARCH", order: 52 }]);
+			expect(new Set(after.map((s) => s.order)).size).toBe(after.length); // no two share an order
+			for (const row of before) expect(after).toContainEqual(row); // existing ones untouched
+		});
+	});
 });

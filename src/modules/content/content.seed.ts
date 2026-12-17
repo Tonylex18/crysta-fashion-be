@@ -36,13 +36,20 @@ export const seedContent = async (db: Db, now = new Date()): Promise<SeedReport>
 		}
 	}
 
-	for (const [order, section] of DEFAULT_SECTIONS.entries()) {
+	// An empty table gets the designed layout (order = position in DEFAULT_SECTIONS). Sections added
+	// later to a table that already has some (e.g. a new section type) go after the existing ones,
+	// so no two share an order and the admin's arrangement is left as it is.
+	const hasSections = (await db.homeSection.count()) > 0;
+	let nextOrder = ((await db.homeSection.aggregate({ _max: { order: true } }))._max.order ?? -1) + 1;
+	for (const [index, section] of DEFAULT_SECTIONS.entries()) {
+		const order = hasSections ? nextOrder : index;
 		const config = SECTION_SCHEMAS[section.type].parse(section.config) as Prisma.InputJsonValue;
 		const { count } = await db.homeSection.createMany({
 			data: [{ type: section.type, order, config, publishedConfig: config, status: "PUBLISHED", publishedAt: now }],
 			skipDuplicates: true,
 		});
 		if (count) {
+			if (hasSections) nextOrder += 1;
 			const row = await db.homeSection.findUniqueOrThrow({ where: { type: section.type }, select: { id: true } });
 			await audit(db, SEED_ACTOR, "SEED", "HomeSection", row.id, { type: section.type });
 			report.added.push(`homepage section ${section.type} (published)`);

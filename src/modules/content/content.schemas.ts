@@ -164,6 +164,11 @@ export const SECTION_SCHEMAS = {
 	PRODUCTS: sectionHeading,
 	FLASH_SALE: z.object({}),
 	NEW_ARRIVALS: sectionHeading,
+	// Shown only to shoppers with search or category history (and consent); hidden otherwise.
+	BASED_ON_SEARCH: sectionHeading,
+	// Personalised with consent and history; otherwise the same slider titled fallbackHeading
+	// ("Popular picks"), built from featured and top-rated products with no personal data.
+	RECOMMENDED: sectionHeading.extend({ fallbackHeading: text(120, true) }),
 	BANNER: z.object({
 		eyebrow: text(60),
 		heading: text(120, true),

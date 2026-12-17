@@ -641,6 +641,8 @@ enum HomeSectionType {
   BANNER
   COLLECTIONS
   BRAND_STORY
+  BASED_ON_SEARCH
+  RECOMMENDED
 }
 
 /// Storefront settings, one row per group (store, contact, footer, ...). Values are validated
