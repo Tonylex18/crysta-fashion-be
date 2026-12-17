@@ -74,7 +74,7 @@ export const sendPhoneCode = async (req: Request, res: Response) => {
 		try {
 			await sendSms(
 				phone,
-				`Your Crysta verification code is ${code}. It expires in ${PHONE_CODE_TTL_MINUTES} minutes. Don't share it with anyone.`,
+				`Your enewa_collection verification code is ${code}. It expires in ${PHONE_CODE_TTL_MINUTES} minutes. Don't share it with anyone.`,
 			);
 		} catch (error: any) {
 			// The customer never got it, so don't leave a live code behind.

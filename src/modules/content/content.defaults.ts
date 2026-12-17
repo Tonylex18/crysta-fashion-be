@@ -6,13 +6,13 @@ import type { SectionType, SettingKey } from "./content.schemas";
 
 export const DEFAULT_SETTINGS: Record<SettingKey, unknown> = {
 	store: {
-		name: "Crysta",
+		name: "enewa_collection",
 		tagline: "Premium clothing care and timeless fashion, crafted with sustainability and style in mind.",
 		logoUrl: "",
 		faviconUrl: "",
 	},
 	contact: {
-		email: "support@crysta.store",
+		email: "",
 		// The contact page lists UK numbers, which aren't valid Nigerian mobiles: set these in the admin.
 		phone: "",
 		whatsapp: "",
@@ -48,10 +48,10 @@ export const DEFAULT_SETTINGS: Record<SettingKey, unknown> = {
 				],
 			},
 		],
-		newsletterHeading: "Join the Crysta Club",
+		newsletterHeading: "Join the enewa_collection Club",
 		newsletterText: "Get exclusive offers, style tips, and early access to new collections",
 		// Was a fixed "2025"; the storefront now fills in the current year.
-		copyright: "© {year} Crysta. All rights reserved. Crafted with care for a sustainable future.",
+		copyright: "© {year} enewa_collection. All rights reserved. Crafted with care for a sustainable future.",
 	},
 	// The footer icons all pointed to "#"; they stay hidden until real profile links are added.
 	social: { links: [] },
@@ -62,10 +62,10 @@ export const DEFAULT_SETTINGS: Record<SettingKey, unknown> = {
 			"This page covers the common questions customers ask before ordering and after payment, with practical answers that reduce friction.",
 	},
 	aboutPage: {
-		eyebrow: "About Crysta",
+		eyebrow: "About enewa_collection",
 		heading: "A modern fashion storefront built around clarity, speed, and trust.",
 		intro:
-			"Crysta brings curated fashion, simple checkout, and reliable delivery into one clean shopping experience. The focus is straightforward: quality products, clear pricing, and a store customers can return to without friction.",
+			"enewa_collection brings curated fashion, simple checkout, and reliable delivery into one clean shopping experience. The focus is straightforward: quality products, clear pricing, and a store customers can return to without friction.",
 		highlightsTitle: "What matters here",
 		highlights: [
 			{ title: "Curated products", text: "Focused collections instead of noisy catalog clutter." },
@@ -109,7 +109,7 @@ export const DEFAULT_SECTIONS: Array<{ type: SectionType; config: unknown }> = [
 					title: "Built for modern shoppers",
 					accent: "Style, trust, and smooth delivery in one store.",
 					description: "Shop pieces designed to move fast, wear well, and keep your wardrobe current.",
-					ctaLabel: "About Crysta",
+					ctaLabel: "About enewa_collection",
 					ctaLink: "/about",
 					imageUrl: "",
 				},
@@ -169,7 +169,7 @@ export const DEFAULT_SECTIONS: Array<{ type: SectionType; config: unknown }> = [
 		config: {
 			heading: "Fashion That Cares",
 			intro:
-				"At Crysta, we believe that style and sustainability go hand in hand. Every garment is a testament to our commitment to quality, ethics, and the environment.",
+				"At enewa_collection, we believe that style and sustainability go hand in hand. Every garment is a testament to our commitment to quality, ethics, and the environment.",
 			imageUrl: "",
 			points: [
 				{ title: "Sustainable Sourcing", description: "We partner with ethical suppliers who share our commitment to environmental responsibility" },
