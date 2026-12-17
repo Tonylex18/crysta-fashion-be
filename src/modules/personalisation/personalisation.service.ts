@@ -19,19 +19,47 @@ export const hasConsent = async (userId: string) => {
 	return Boolean(user?.personalisationConsentAt);
 };
 
-/** Turning it on stamps the time; turning it off deletes every history row in the same transaction. */
+export type PersonalisationSettings = { consent: boolean; consentedAt: Date | null; withdrawnAt: Date | null };
+
+const SETTINGS_SELECT = { personalisationConsentAt: true, personalisationWithdrawnAt: true } as const;
+const toSettings = (user: { personalisationConsentAt: Date | null; personalisationWithdrawnAt: Date | null } | null): PersonalisationSettings => ({
+	consent: Boolean(user?.personalisationConsentAt),
+	consentedAt: user?.personalisationConsentAt ?? null,
+	withdrawnAt: user?.personalisationWithdrawnAt ?? null,
+});
+
+/**
+ * The account's choice: on, off after a withdrawal (withdrawnAt set), or never asked (both null).
+ * The storefront uses withdrawnAt so an older "Allow" on some device can't switch it back on.
+ */
+export const getSettings = async (userId: string) =>
+	toSettings(await prisma.user.findUnique({ where: { id: userId }, select: SETTINGS_SELECT }));
+
+/**
+ * On: stamps the consent time (kept if already on) and clears any withdrawal.
+ * Off: records the withdrawal and deletes every history row, in one transaction.
+ */
 export const setConsent = async (userId: string, consent: boolean) => {
 	if (consent) {
-		const user = await prisma.user.findUnique({ where: { id: userId }, select: { personalisationConsentAt: true } });
-		if (user?.personalisationConsentAt) return user.personalisationConsentAt;
-		const updated = await prisma.user.update({ where: { id: userId }, data: { personalisationConsentAt: new Date() }, select: { personalisationConsentAt: true } });
-		return updated.personalisationConsentAt;
+		const current = await getSettings(userId);
+		if (current.consent && !current.withdrawnAt) return current;
+		return toSettings(
+			await prisma.user.update({
+				where: { id: userId },
+				data: { personalisationConsentAt: current.consentedAt ?? new Date(), personalisationWithdrawnAt: null },
+				select: SETTINGS_SELECT,
+			}),
+		);
 	}
-	await prisma.$transaction([
+	const [, user] = await prisma.$transaction([
 		prisma.shopperActivity.deleteMany({ where: { userId } }),
-		prisma.user.update({ where: { id: userId }, data: { personalisationConsentAt: null } }),
+		prisma.user.update({
+			where: { id: userId },
+			data: { personalisationConsentAt: null, personalisationWithdrawnAt: new Date() },
+			select: SETTINGS_SELECT,
+		}),
 	]);
-	return null;
+	return toSettings(user);
 };
 
 /**

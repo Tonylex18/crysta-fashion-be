@@ -4,7 +4,7 @@ import logger from "../../utils/logging";
 import { getCurrentFlashSale } from "../flash-sales/flash-sale.service";
 import { mapProduct } from "../products/product.controller";
 import { SHOP_VISIBLE, UUID } from "../products/product-visibility";
-import { clearHistory, hasConsent, MAX_ACTIVITY, recentViewIds, sanitiseViews, saveViews, setConsent } from "./personalisation.service";
+import { clearHistory, getSettings, hasConsent, MAX_ACTIVITY, recentViewIds, sanitiseViews, saveViews, setConsent } from "./personalisation.service";
 
 // Routes under /api/user, all behind authenticate. Errors are generic; details go to the log.
 
@@ -23,9 +23,7 @@ export const getPersonalisation = async (req: Request, res: Response) => {
 	const userId = userIdOf(req);
 	if (!userId) return unauthorised(res);
 	try {
-		const user = await prisma.user.findUnique({ where: { id: userId }, select: { personalisationConsentAt: true } });
-		const consentedAt = user?.personalisationConsentAt ?? null;
-		return res.status(200).json({ success: true, data: { consent: Boolean(consentedAt), consentedAt } });
+		return res.status(200).json({ success: true, data: await getSettings(userId) });
 	} catch (error) {
 		logFailure("get", error);
 		return res.status(500).json({ success: false, message: SETTINGS_FAILED });
@@ -41,8 +39,7 @@ export const updatePersonalisation = async (req: Request, res: Response) => {
 		return res.status(400).json({ success: false, message: "Choose on or off." });
 	}
 	try {
-		const consentedAt = await setConsent(userId, consent);
-		return res.status(200).json({ success: true, data: { consent, consentedAt } });
+		return res.status(200).json({ success: true, data: await setConsent(userId, consent) });
 	} catch (error) {
 		logFailure("update", error);
 		return res.status(500).json({ success: false, message: SETTINGS_FAILED });

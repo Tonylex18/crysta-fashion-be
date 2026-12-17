@@ -98,6 +98,8 @@ model User {
 
   /// When the shopper allowed personalisation (recently viewed, suggestions). Null = not allowed.
   personalisationConsentAt DateTime?
+  /// When the shopper last turned personalisation off. Null = never turned off (or turned on since).
+  personalisationWithdrawnAt DateTime?
 
   @@index([email])
 }

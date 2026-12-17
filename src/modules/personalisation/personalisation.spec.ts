@@ -116,9 +116,28 @@ describe("server-side consent check", () => {
 		expect(await rows(s.id)).toHaveLength(1);
 
 		const off = await s.put("/api/user/personalisation", { consent: false });
-		expect(off.body.data).toEqual({ consent: false, consentedAt: null });
+		expect(off.body.data).toMatchObject({ consent: false, consentedAt: null });
 		expect(await rows(s.id)).toHaveLength(0);
 		expect((await s.post("/api/user/activity/views", { productId: shown[0] })).status).toBe(403);
+	});
+
+	it("tells a withdrawal apart from never asked, and turning it on again clears the withdrawal", async () => {
+		const s = await shopper(false);
+		const never = (await s.get("/api/user/personalisation")).body.data;
+		expect(never).toEqual({ consent: false, consentedAt: null, withdrawnAt: null });
+
+		await s.put("/api/user/personalisation", { consent: true });
+		const before = Date.now();
+		await s.put("/api/user/personalisation", { consent: false });
+		const withdrawn = (await s.get("/api/user/personalisation")).body.data;
+		expect(withdrawn.consent).toBe(false);
+		expect(withdrawn.consentedAt).toBeNull();
+		expect(new Date(withdrawn.withdrawnAt).getTime()).toBeGreaterThanOrEqual(before - 1000);
+
+		const again = (await s.put("/api/user/personalisation", { consent: true })).body.data;
+		expect(again.consent).toBe(true);
+		expect(again.withdrawnAt).toBeNull();
+		expect(new Date(again.consentedAt).getTime()).toBeGreaterThanOrEqual(before - 1000);
 	});
 });
 
