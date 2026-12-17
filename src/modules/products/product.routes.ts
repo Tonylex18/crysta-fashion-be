@@ -6,7 +6,7 @@ import { optionalAuthenticate } from '../../shared/middleware/optional-authentic
 import { authorizeRoles } from '../../shared/middleware/auth-user-roles.middleware';
 import { Role } from '../../shared/enums/user-role.enum';
 import { requireReauth } from "../../shared/middleware/require-reauth";
-import { getFlashSalePicks, getProductsByIds } from './product-carousels.controller';
+import { getFlashSalePicks, getProductsByIds, getRecommended, getSuggestions } from './product-carousels.controller';
 
 
 const ProductRoutes = express.Router();
@@ -20,6 +20,8 @@ ProductRoutes.get('/out-of-stock', authenticate, authorizeRoles([Role.ADMIN]), p
 ProductRoutes.get('/search-products', productRoutes.searchProducts);
 ProductRoutes.get('/by-ids', getProductsByIds);
 ProductRoutes.get('/flash-sale-picks', getFlashSalePicks);
+ProductRoutes.post('/suggestions', getSuggestions);
+ProductRoutes.post('/recommended', getRecommended);
 ProductRoutes.get('/category/:categoryId', productRoutes.getProductsByCategory);
 ProductRoutes.patch('/bulk/update', authenticate, authorizeRoles([Role.ADMIN]), productRoutes.bulkUpdateProducts);
 ProductRoutes.delete('/bulk/delete', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, productRoutes.bulkDeleteProducts);

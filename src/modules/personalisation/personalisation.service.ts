@@ -12,8 +12,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const historyCutoff = (now = new Date()) => new Date(now.getTime() - HISTORY_DAYS * DAY_MS);
 
-export type ViewInput = { id: string; at: Date };
-
 export const hasConsent = async (userId: string) => {
 	const user = await prisma.user.findUnique({ where: { id: userId }, select: { personalisationConsentAt: true } });
 	return Boolean(user?.personalisationConsentAt);
@@ -62,51 +60,105 @@ export const setConsent = async (userId: string, consent: boolean) => {
 	return toSettings(user);
 };
 
+// ---- What each kind stores -------------------------------------------------------------
+
+const MAX_TERM_LENGTH = 60;
+const EMAIL_LIKE = /\S+@\S+/;
+const PHONE_LIKE = /(?:\d[\s().-]*){7,}/;
+
 /**
- * Cleans a list of {id, at} from the browser: UUIDs only, a time in the future becomes now,
- * entries older than the history window are dropped, and each product keeps its newest time.
+ * Normalises a search term for history: lower case, single spaces, at most 60 characters.
+ * Returns null for anything that might be personal (looks like an email address or holds a
+ * phone-length number) or too short to be useful; those are never stored.
+ */
+export const cleanSearchTerm = (raw: unknown): string | null => {
+	if (typeof raw !== "string") return null;
+	const term = raw.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim().slice(0, MAX_TERM_LENGTH).trim();
+	if (term.length < 2 || EMAIL_LIKE.test(term) || PHONE_LIKE.test(term)) return null;
+	return term;
+};
+
+const cleanId = (raw: unknown) => {
+	const id = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+	return UUID.test(id) ? id : null;
+};
+
+type KindSpec = {
+	field: "productId" | "categoryId" | "term";
+	/** Reads the entry's key from {id} (products, categories) or {term} (searches). */
+	key: (entry: any) => string | null;
+	/** Keeps only keys that point at something real (products and categories must exist). */
+	known: (keys: string[]) => Promise<Set<string>>;
+};
+
+const KINDS: Record<ActivityKind, KindSpec> = {
+	[ActivityKind.VIEW]: {
+		field: "productId",
+		key: (entry) => cleanId(entry?.id),
+		known: async (ids) => new Set((await prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((p) => p.id)),
+	},
+	[ActivityKind.CATEGORY]: {
+		field: "categoryId",
+		key: (entry) => cleanId(entry?.id),
+		known: async (ids) => new Set((await prisma.category.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((c) => c.id)),
+	},
+	[ActivityKind.SEARCH]: {
+		field: "term",
+		key: (entry) => cleanSearchTerm(entry?.term),
+		known: async (terms) => new Set(terms),
+	},
+};
+
+export type ActivityInput = { key: string; at: Date };
+
+/**
+ * Cleans one list from the browser: invalid keys are dropped, a time in the future becomes now,
+ * entries older than the history window are dropped, and each key keeps its newest time.
  * Returns null when the list is not an array of at most MAX_ACTIVITY entries.
  */
-export const sanitiseViews = (raw: unknown, now = new Date()): ViewInput[] | null => {
+export const sanitiseEntries = (kind: ActivityKind, raw: unknown, now = new Date()): ActivityInput[] | null => {
 	if (!Array.isArray(raw) || raw.length > MAX_ACTIVITY) return null;
 	const cutoff = historyCutoff(now).getTime();
 	const newest = new Map<string, number>();
 	for (const entry of raw) {
-		const id = typeof entry?.id === "string" ? entry.id.trim().toLowerCase() : "";
+		const key = KINDS[kind].key(entry);
 		const at = typeof entry?.at === "string" || typeof entry?.at === "number" ? new Date(entry.at).getTime() : NaN;
-		if (!UUID.test(id) || !Number.isFinite(at)) continue;
+		if (!key || !Number.isFinite(at)) continue;
 		const clamped = Math.min(at, now.getTime());
 		if (clamped <= cutoff) continue;
-		if (clamped > (newest.get(id) ?? -Infinity)) newest.set(id, clamped);
+		if (clamped > (newest.get(key) ?? -Infinity)) newest.set(key, clamped);
 	}
-	return [...newest].map(([id, at]) => ({ id, at: new Date(at) }));
+	return [...newest].map(([key, at]) => ({ key, at: new Date(at) }));
 };
 
+/** Reads one entry's key (e.g. the body of a single record call); null if invalid. */
+export const entryKey = (kind: ActivityKind, entry: unknown) => KINDS[kind].key(entry);
+
 /**
- * Saves views (newer time wins over a stored one), then keeps only the newest MAX_ACTIVITY
- * views inside the window. Ids of products that don't exist are ignored.
+ * Saves entries of one kind (a newer time wins over a stored one), then keeps only the newest
+ * MAX_ACTIVITY inside the window. Keys that point at nothing real are ignored.
  */
-export const saveViews = async (userId: string, views: ViewInput[], now = new Date()) => {
-	if (views.length > 0) {
-		const existing = await prisma.product.findMany({ where: { id: { in: views.map((v) => v.id) } }, select: { id: true } });
-		const known = new Set(existing.map((p) => p.id));
-		const valid = views.filter((v) => known.has(v.id));
+export const saveActivity = async (userId: string, kind: ActivityKind, entries: ActivityInput[], now = new Date()) => {
+	const { field, known } = KINDS[kind];
+	if (entries.length > 0) {
+		const real = await known(entries.map((e) => e.key));
+		const valid = entries.filter((e) => real.has(e.key));
 		if (valid.length > 0) {
 			await prisma.$transaction([
 				prisma.shopperActivity.createMany({
-					data: valid.map((v) => ({ userId, kind: ActivityKind.VIEW, productId: v.id, occurredAt: v.at })),
+					data: valid.map((e) => ({ userId, kind, [field]: e.key, occurredAt: e.at })),
 					skipDuplicates: true,
 				}),
-				...valid.map((v) =>
+				...valid.map((e) =>
 					prisma.shopperActivity.updateMany({
-						where: { userId, kind: ActivityKind.VIEW, productId: v.id, occurredAt: { lt: v.at } },
-						data: { occurredAt: v.at },
+						where: { userId, kind, [field]: e.key, occurredAt: { lt: e.at } },
+						data: { occurredAt: e.at },
 					}),
 				),
 			]);
 		}
 	}
-	await trimHistory(userId, ActivityKind.VIEW, now);
+	await trimHistory(userId, kind, now);
 };
 
 const trimHistory = async (userId: string, kind: ActivityKind, now: Date) => {
@@ -121,16 +173,33 @@ const trimHistory = async (userId: string, kind: ActivityKind, now: Date) => {
 	});
 };
 
-/** Product ids the shopper viewed, newest first, inside the window. Empty without consent. */
-export const recentViewIds = async (userId: string, now = new Date()) => {
-	if (!(await hasConsent(userId))) return [];
+/** Keys of one kind (product ids, category ids or terms), newest first, inside the window. */
+const recentKeys = async (userId: string, kind: ActivityKind, now: Date) => {
+	const { field } = KINDS[kind];
 	const rows = await prisma.shopperActivity.findMany({
-		where: { userId, kind: ActivityKind.VIEW, occurredAt: { gt: historyCutoff(now) }, productId: { not: null } },
+		where: { userId, kind, occurredAt: { gt: historyCutoff(now) }, [field]: { not: null } },
 		orderBy: [{ occurredAt: "desc" }, { id: "asc" }],
 		take: MAX_ACTIVITY,
-		select: { productId: true },
+		select: { productId: true, categoryId: true, term: true },
 	});
-	return rows.map((row) => row.productId!);
+	return rows.map((row) => row[field]!);
+};
+
+/** Product ids the shopper viewed, newest first, inside the window. Empty without consent. */
+export const recentViewIds = async (userId: string, now = new Date()) =>
+	(await hasConsent(userId)) ? recentKeys(userId, ActivityKind.VIEW, now) : [];
+
+export type ShopperHistory = { viewedIds: string[]; searchTerms: string[]; categoryIds: string[] };
+
+/** All three lists, newest first. Null without consent (callers then use no personal data at all). */
+export const shopperHistory = async (userId: string, now = new Date()): Promise<ShopperHistory | null> => {
+	if (!(await hasConsent(userId))) return null;
+	const [viewedIds, searchTerms, categoryIds] = await Promise.all([
+		recentKeys(userId, ActivityKind.VIEW, now),
+		recentKeys(userId, ActivityKind.SEARCH, now),
+		recentKeys(userId, ActivityKind.CATEGORY, now),
+	]);
+	return { viewedIds, searchTerms, categoryIds };
 };
 
 export const clearHistory = (userId: string) => prisma.shopperActivity.deleteMany({ where: { userId } });

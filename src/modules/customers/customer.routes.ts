@@ -9,7 +9,7 @@ import { activityLimiter, emailSendGuards, passwordCheckLimiter, phoneSendGuards
 import { requireTurnstile } from "../../shared/middleware/require-turnstile";
 import { requestPasswordReset, resetPassword } from "./password-reset.controller";
 import { changePhone, loadCustomerPhone, sendPhoneCode, verifyPhoneCode } from "./phone-verification.controller";
-import { clearActivity, getPersonalisation, getRecentlyViewedForUser, mergeProductViews, recordProductView, updatePersonalisation } from "../personalisation/personalisation.controller";
+import { clearActivity, getBasedOnSearchForUser, getPersonalisation, getRecentlyViewedForUser, getRecommendedForUser, mergeActivity, recordCategoryVisit, recordProductView, recordSearch, updatePersonalisation } from "../personalisation/personalisation.controller";
 
 const userRoutes = express.Router();
 
@@ -39,8 +39,12 @@ userRoutes.post('/addresses', authenticate, userController.saveAddress)
 userRoutes.get('/personalisation', authenticate, getPersonalisation)
 userRoutes.put('/personalisation', authenticate, activityLimiter, updatePersonalisation)
 userRoutes.post('/activity/views', authenticate, activityLimiter, recordProductView)
-userRoutes.post('/activity/merge', authenticate, activityLimiter, mergeProductViews)
+userRoutes.post('/activity/searches', authenticate, activityLimiter, recordSearch)
+userRoutes.post('/activity/categories', authenticate, activityLimiter, recordCategoryVisit)
+userRoutes.post('/activity/merge', authenticate, activityLimiter, mergeActivity)
 userRoutes.get('/activity/recently-viewed', authenticate, getRecentlyViewedForUser)
+userRoutes.get('/activity/based-on-search', authenticate, getBasedOnSearchForUser)
+userRoutes.get('/activity/recommended', authenticate, getRecommendedForUser)
 userRoutes.delete('/activity', authenticate, activityLimiter, clearActivity)
 
 export default userRoutes;
