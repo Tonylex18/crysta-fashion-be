@@ -3,6 +3,7 @@ import { prisma } from "../../utils/prisma";
 import { paystackService } from "../payments/paystack.service";
 import { ShippingConfigError, getDefaultShippingFee, getShippingFeeByState } from "../shipping/shipping.service";
 import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
+import { isShopperVisible, SHOPPER_VISIBLE, WITH_CATEGORY_AND_PARENT } from "../products/product-visibility";
 
 const CHECKOUT_EXPIRY_MINUTES = 30;
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -50,7 +51,7 @@ const buildCartSnapshot = async (userId: string) => {
 		include: {
 			items: {
 				include: {
-					product: true,
+					product: { include: WITH_CATEGORY_AND_PARENT },
 				},
 			},
 		},
@@ -69,7 +70,7 @@ const buildCartSnapshot = async (userId: string) => {
 		if (!product) {
 			throw new Error("Product no longer exist!");
 		}
-		if (!product.isActive) {
+		if (!isShopperVisible(product)) {
 			throw new Error(`${product.name} is no longer available. Remove it from your cart to continue.`);
 		}
 		if (product.stock < item.quantity) {
@@ -542,9 +543,9 @@ export const initializePayment = async (req: Request, res: Response) => {
 			return res.status(409).json({ message: "Cart changed. Please reprice checkout." });
 		}
 
-		// A product may have been hidden after the checkout was priced (the cart itself is unchanged).
+		// A product, or its category, may have been hidden after the checkout was priced (the cart itself is unchanged).
 		const hiddenItem = await prisma.cartItem.findFirst({
-			where: { cartId: cart.id, product: { isActive: false } },
+			where: { cartId: cart.id, product: { NOT: SHOPPER_VISIBLE } },
 			select: { product: { select: { name: true } } },
 		});
 		if (hiddenItem) {

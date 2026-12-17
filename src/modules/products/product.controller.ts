@@ -5,6 +5,7 @@ import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sal
 import { createAdminNotificationsForChannel } from "../notifications/admin-notification.service";
 import { dedupeProductUploads } from "../../utils/multer/dedupe-images";
 import { deleteImagesByUrl, ImageStorageError, uploadImages, withUploadCleanup } from "../../utils/storage/image-storage";
+import { CATEGORY_VISIBLE, isShopperVisible, SHOPPER_VISIBLE } from "./product-visibility";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const LOW_STOCK_THRESHOLD = 5;
@@ -323,9 +324,10 @@ export const getAllProducts = async (req: Request, res: Response) => {
 
     const where: any = {};
 
-    // Only admins may list hidden products; everyone else always gets active ones.
+    // Only admins may list hidden products, or products in a hidden category.
     if (!isAdminRequest(req)) {
       where.isActive = true;
+      where.AND = [CATEGORY_VISIBLE];
     } else if (isActive !== "all") {
       where.isActive = isActive === "true";
     }
@@ -446,8 +448,8 @@ export const getProductById = async (req: Request, res: Response) => {
       });
     }
 
-    // Hidden (inactive) products are only visible to admins.
-    if (!product || (!product.isActive && !isAdminRequest(req))) {
+    // Hidden products, and products in a hidden category, are only visible to admins.
+    if (!product || (!isShopperVisible(product) && !isAdminRequest(req))) {
       return res.status(404).json({
         success: false,
         message: "Product not found",
@@ -834,7 +836,7 @@ export const getFeaturedProducts = async (req: Request, res: Response) => {
 
     const [products, flashSale] = await Promise.all([
       prisma.product.findMany({
-        where: { featured: true, isActive: true },
+        where: { ...SHOPPER_VISIBLE, featured: true },
         include: { category: { include: { parent: true } } },
         take: limitNum,
         orderBy: { createdAt: "desc" },
@@ -864,7 +866,7 @@ export const getTopRatedProducts = async (req: Request, res: Response) => {
 
     const [products, flashSale] = await Promise.all([
       prisma.product.findMany({
-        where: { isActive: true, ratingCount: { gt: 0 } },
+        where: { ...SHOPPER_VISIBLE, ratingCount: { gt: 0 } },
         include: { category: { include: { parent: true } } },
         take: limitNum,
         orderBy: [{ ratingAverage: "desc" }, { ratingCount: "desc" }, { createdAt: "desc" }],
@@ -916,13 +918,13 @@ export const getProductsByCategory = async (req: Request, res: Response) => {
 
     const [products, total, flashSale] = await Promise.all([
       prisma.product.findMany({
-        where: { categoryId, isActive: true },
+        where: { ...SHOPPER_VISIBLE, categoryId },
         include: { category: { include: { parent: true } } },
         orderBy,
         skip,
         take: limitNum,
       }),
-      prisma.product.count({ where: { categoryId, isActive: true } }),
+      prisma.product.count({ where: { ...SHOPPER_VISIBLE, categoryId } }),
       getCurrentFlashSale(),
     ]);
 
@@ -964,7 +966,7 @@ export const searchProducts = async (req: Request, res: Response) => {
     const skip = (pageNum - 1) * limitNum;
 
     const where = {
-      isActive: true,
+      ...SHOPPER_VISIBLE,
       OR: [
         { name: { contains: query, mode: "insensitive" } },
         { description: { contains: query, mode: "insensitive" } },

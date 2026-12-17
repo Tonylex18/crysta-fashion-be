@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
 import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
+import { isShopperVisible, WITH_CATEGORY_AND_PARENT } from "../products/product-visibility";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -115,9 +116,9 @@ export const addCartItem = async (req: Request, res: Response) => {
 			typeof selected_color === "string" && selected_color.trim() ? selected_color.trim() : null;
 
 		await prisma.$transaction(async (tx: any) => {
-			const product = await tx.product.findUnique({ where: { id: product_id } });
-			// Hidden (inactive) products can't be bought: answer as if they don't exist.
-			if (!product || !product.isActive) {
+			const product = await tx.product.findUnique({ where: { id: product_id }, include: WITH_CATEGORY_AND_PARENT });
+			// Hidden products, or products in a hidden category, can't be bought: answer as if they don't exist.
+			if (!product || !isShopperVisible(product)) {
 				throw new Error("PRODUCT_NOT_FOUND");
 			}
 
@@ -202,11 +203,11 @@ export const updateCartItem = async (req: Request, res: Response) => {
 				throw new Error("CART_ITEM_NOT_FOUND");
 			}
 
-			const product = await tx.product.findUnique({ where: { id: item.productId } });
+			const product = await tx.product.findUnique({ where: { id: item.productId }, include: WITH_CATEGORY_AND_PARENT });
 			if (!product) {
 				throw new Error("PRODUCT_NOT_FOUND");
 			}
-			if (!product.isActive) {
+			if (!isShopperVisible(product)) {
 				throw new Error("PRODUCT_UNAVAILABLE");
 			}
 			if (product.stock < parsedQuantity) {

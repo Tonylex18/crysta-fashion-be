@@ -1,12 +1,46 @@
 import type { Prisma } from "../../generated/prisma/client";
 
 /**
- * Products a shopper may be shown in a carousel: not hidden by an admin and in stock.
- * Matches the storefront listing (isActive) and checkout (isActive + stock). Every carousel
+ * A product's category must be active, and so must that category's parent (hiding a
+ * top-level category hides its subcategories' products too). Products with no category pass.
+ */
+export const CATEGORY_VISIBLE = {
+	OR: [
+		{ categoryId: null },
+		{ category: { isActive: true, OR: [{ parentId: null }, { parent: { isActive: true } }] } },
+	],
+} satisfies Prisma.ProductWhereInput;
+
+/**
+ * Products a shopper may see or buy: not hidden by an admin and not in a hidden category.
+ * Used by the storefront listing, search, featured, top rated, category pages, the cart and
+ * checkout. Admin views don't use it.
+ */
+export const SHOPPER_VISIBLE = { isActive: true, AND: [CATEGORY_VISIBLE] } satisfies Prisma.ProductWhereInput;
+
+/**
+ * Products a shopper may be shown in a carousel: visible as above and in stock. Every carousel
  * endpoint uses this, so hidden or sold-out products never reach the page, whatever ids the
  * browser sends.
  */
-export const SHOP_VISIBLE = { isActive: true, stock: { gt: 0 } } satisfies Prisma.ProductWhereInput;
+export const SHOP_VISIBLE = { ...SHOPPER_VISIBLE, stock: { gt: 0 } } satisfies Prisma.ProductWhereInput;
+
+/** The include needed for isShopperVisible on a single product. */
+export const WITH_CATEGORY_AND_PARENT = { category: { include: { parent: true } } } as const;
+
+type CategoryState = { isActive: boolean; parentId: string | null; parent?: { isActive: boolean } | null } | null;
+
+/**
+ * The same rule as SHOPPER_VISIBLE for one product already loaded with
+ * WITH_CATEGORY_AND_PARENT. Fails closed: a category whose parent wasn't loaded counts as hidden.
+ */
+export const isShopperVisible = (product: { isActive: boolean; categoryId: string | null; category?: CategoryState }) => {
+	if (!product.isActive) return false;
+	if (!product.categoryId) return true;
+	const category = product.category;
+	if (!category || !category.isActive) return false;
+	return category.parentId ? category.parent?.isActive === true : true;
+};
 
 /** Most ids one carousel request may ask for (history is capped at 20 items). */
 export const MAX_CAROUSEL_IDS = 20;
