@@ -5,10 +5,11 @@ import { authorizeRoles } from "../../shared/middleware/auth-user-roles.middlewa
 import { Role } from "../../shared/enums/user-role.enum";
 import { requireTrustedOrigin } from "../../utils/auth-session";
 import { requireReauth } from "../../shared/middleware/require-reauth";
-import { emailSendGuards, passwordCheckLimiter, phoneSendGuards, phoneVerifyGuards } from "../../bootstrap/rate-limiting";
+import { activityLimiter, emailSendGuards, passwordCheckLimiter, phoneSendGuards, phoneVerifyGuards } from "../../bootstrap/rate-limiting";
 import { requireTurnstile } from "../../shared/middleware/require-turnstile";
 import { requestPasswordReset, resetPassword } from "./password-reset.controller";
 import { changePhone, loadCustomerPhone, sendPhoneCode, verifyPhoneCode } from "./phone-verification.controller";
+import { clearActivity, getPersonalisation, getRecentlyViewedForUser, mergeProductViews, recordProductView, updatePersonalisation } from "../personalisation/personalisation.controller";
 
 const userRoutes = express.Router();
 
@@ -34,5 +35,12 @@ userRoutes.get('/get-delivery-details', authenticate, userController.getDelivery
 userRoutes.put('/update-delivery-information', authenticate, userController.updateDeliveryInformation)
 userRoutes.get('/addresses', authenticate, userController.getSavedAddresses)
 userRoutes.post('/addresses', authenticate, userController.saveAddress)
+// Personalisation (recently viewed). Only kept with consent; turning it off or clearing needs no re-auth.
+userRoutes.get('/personalisation', authenticate, getPersonalisation)
+userRoutes.put('/personalisation', authenticate, activityLimiter, updatePersonalisation)
+userRoutes.post('/activity/views', authenticate, activityLimiter, recordProductView)
+userRoutes.post('/activity/merge', authenticate, activityLimiter, mergeProductViews)
+userRoutes.get('/activity/recently-viewed', authenticate, getRecentlyViewedForUser)
+userRoutes.delete('/activity', authenticate, activityLimiter, clearActivity)
 
 export default userRoutes;

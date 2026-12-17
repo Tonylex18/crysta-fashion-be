@@ -3,6 +3,7 @@ import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
 import logger from "../../utils/logging";
+import { purgeExpiredShopperActivity } from "../personalisation/personalisation.service";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
@@ -18,6 +19,7 @@ const WEEKLY_REPORT_DAY = 1; // Monday
 const WEEKLY_REPORT_HOUR = 8; // 08:00 Lagos
 const SEND_WINDOW_MS = ONE_HOUR_MS;
 const SCHEDULER_TICK_MS = 5 * 60 * 1000;
+const ACTIVITY_PURGE_HOUR = 3; // personalisation history clean-up, 03:00 Lagos
 
 /** The most recent daily slot at `hour` (Lagos time) that is not in the future. */
 export const latestDailySlot = (now: Date, hour: number) => {
@@ -542,7 +544,13 @@ export const startAutomationJobs = () => {
     const now = new Date();
     const digestSlot = latestDailySlot(now, DIGEST_HOUR);
     const weeklySlot = latestWeeklySlot(now, WEEKLY_REPORT_DAY, WEEKLY_REPORT_HOUR);
+    const purgeSlot = latestDailySlot(now, ACTIVITY_PURGE_HOUR);
     try {
+      // Only deletes, so running it on several ticks of its hour (or on several instances) is harmless.
+      if (isWithinSendWindow(now, purgeSlot)) {
+        const removed = await purgeExpiredShopperActivity(now);
+        if (removed > 0) logger.general.info(`Removed ${removed} expired personalisation history rows`);
+      }
       if (isWithinSendWindow(now, digestSlot)) await sendDailyNewsletterDigest(digestSlot);
       if (isWithinSendWindow(now, weeklySlot)) await sendWeeklyAdminReports(weeklySlot);
     } catch (error) {

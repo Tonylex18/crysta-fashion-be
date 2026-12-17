@@ -45,7 +45,7 @@ export const isShopperVisible = (product: { isActive: boolean; categoryId: strin
 /** Most ids one carousel request may ask for (history is capped at 20 items). */
 export const MAX_CAROUSEL_IDS = 20;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Reads `ids` from a query string (comma-separated, or repeated). Keeps well-formed ids only,

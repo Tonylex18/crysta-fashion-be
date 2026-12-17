@@ -94,6 +94,10 @@ model User {
   contactMessages   ContactMessage[]
   refreshTokens     RefreshToken[]
   verificationCodes VerificationCode[]
+  shopperActivity   ShopperActivity[]
+
+  /// When the shopper allowed personalisation (recently viewed, suggestions). Null = not allowed.
+  personalisationConsentAt DateTime?
 
   @@index([email])
 }
@@ -183,6 +187,7 @@ model Category {
   updatedAt       DateTime  @updatedAt
 
   products        Product[]
+  shopperActivity ShopperActivity[]
 
   @@index([parentId])
   @@index([isActive])
@@ -224,6 +229,7 @@ model Product {
   checkoutItems CheckoutItem[]
   wishlistItems WishlistItem[]
   reviews     Review[]
+  shopperActivity ShopperActivity[]
 
   @@index([categoryId])
   @@index([featured, isActive])
@@ -709,4 +715,32 @@ model ContentAuditLog {
 
   @@index([entityType, entityId])
   @@index([createdAt])
+}
+
+enum ActivityKind {
+  VIEW
+  SEARCH
+  CATEGORY
+}
+
+/// Personalisation history of a signed-in shopper who allowed it: at most 20 rows per kind, for
+/// at most 90 days (enforced in personalisation.service.ts and by the daily purge). Only ids and
+/// times are kept. Removed with the user, product or category.
+model ShopperActivity {
+  id         String       @id @default(uuid())
+  userId     String
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind       ActivityKind
+  productId  String?
+  product    Product?     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  categoryId String?
+  category   Category?    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  term       String?      @db.VarChar(60)
+  occurredAt DateTime
+
+  @@unique([userId, kind, productId])
+  @@unique([userId, kind, categoryId])
+  @@unique([userId, kind, term])
+  @@index([userId, kind, occurredAt])
+  @@index([occurredAt])
 }
