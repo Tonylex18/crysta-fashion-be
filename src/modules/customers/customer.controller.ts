@@ -267,10 +267,10 @@ export const UserSignUP = async (req: Request, res: Response) => {
     const text = `Your OTP for email verification is: ${otp}`;
     const html = renderOtpEmailTemplate({
       title: "Verify your email",
-      summary: "Use this one-time code to confirm your account and continue setting up your Crysta profile.",
+      summary: "Use this one-time code to confirm your account and continue setting up your enewa_collection profile.",
       otp,
       action: {
-        label: "Open Crysta",
+        label: "Open enewa_collection",
         url: process.env.FRONTEND_URL || "http://localhost:5173",
       },
     });
@@ -392,7 +392,7 @@ const sendNewVerificationCode = async (user: { id: string; email: string }) => {
   const text = `Your new OTP for email verification is: ${newOtp}`;
   const html = renderOtpEmailTemplate({
     title: "Your new verification code",
-    summary: "A fresh verification code was requested for your Crysta account.",
+    summary: "A fresh verification code was requested for your enewa_collection account.",
     otp: newOtp,
     action: {
       label: "Continue verification",

@@ -612,3 +612,101 @@ model VerificationCode {
 
   @@unique([userId, purpose])
 }
+
+// ---- Content manager -------------------------------------------------------------------------
+// Every editable item keeps two copies: the draft that admins edit and the published copy the
+// storefront reads. Saving changes only the draft; "publish" copies draft -> published.
+// Rich text is sanitised on save (src/modules/content/sanitize.ts), so both copies are clean.
+
+enum ContentStatus {
+  DRAFT
+  PUBLISHED
+}
+
+enum HomeSectionType {
+  HERO
+  FEATURES
+  TOP_RATED
+  PRODUCTS
+  FLASH_SALE
+  NEW_ARRIVALS
+  BANNER
+  COLLECTIONS
+  BRAND_STORY
+}
+
+/// Storefront settings, one row per group (store, contact, footer, ...). Values are validated
+/// per key in content.schemas.ts. `published` is null until first published.
+model SiteSetting {
+  key         String    @id
+  draft       Json
+  published   Json?
+  publishedAt DateTime?
+  updatedById String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+/// Rich-text pages (policies and other simple pages), served at /pages/<slug>.
+model ContentPage {
+  id             String        @id @default(uuid())
+  slug           String        @unique
+  title          String
+  body           String
+  publishedTitle String?
+  publishedBody  String?
+  status         ContentStatus @default(DRAFT)
+  publishedAt    DateTime?
+  updatedById    String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+}
+
+model FaqItem {
+  id                String        @id @default(uuid())
+  question          String
+  /// Sanitised rich text.
+  answer            String
+  publishedQuestion String?
+  publishedAnswer   String?
+  order             Int           @default(0)
+  status            ContentStatus @default(DRAFT)
+  publishedAt       DateTime?
+  updatedById       String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  @@index([status, order])
+}
+
+/// One row per homepage section. Order and visibility apply immediately; the section's text and
+/// images (config) go through draft -> publish like everything else.
+model HomeSection {
+  id              String          @id @default(uuid())
+  type            HomeSectionType @unique
+  order           Int             @default(0)
+  visible         Boolean         @default(true)
+  config          Json
+  publishedConfig Json?
+  status          ContentStatus   @default(DRAFT)
+  publishedAt     DateTime?
+  updatedById     String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+}
+
+/// Who changed what in the content manager. The admin's email is copied so the history
+/// survives the account being removed. `details` holds the changed fields (before/after).
+model ContentAuditLog {
+  id         String   @id @default(uuid())
+  actorId    String?
+  actorEmail String
+  action     String
+  entityType String
+  entityId   String
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}

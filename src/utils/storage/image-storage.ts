@@ -9,7 +9,7 @@ import { prisma } from "../prisma";
 // StoredImage row and are left alone by every function here.
 
 const ROOT_FOLDER = "crysta";
-export type ImageFolder = "products" | "categories";
+export type ImageFolder = "products" | "categories" | "content";
 
 export class ImageStorageError extends Error {
 	constructor(

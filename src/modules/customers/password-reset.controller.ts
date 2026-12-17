@@ -49,7 +49,7 @@ export const requestPasswordReset = async (req: Request, res: Response) => {
 			const code = await issueVerificationCode(user.id, "PASSWORD_RESET", user.email, RESET_CODE_TTL_MINUTES);
 			sendInBackground(
 				user.email,
-				"Your Crysta password reset code",
+				"Your enewa_collection password reset code",
 				`Your password reset code is ${code}. It expires in ${RESET_CODE_TTL_MINUTES} minutes. If you didn't ask to reset your password, ignore this email.`,
 				renderOtpEmailTemplate({
 					title: "Reset your password",
@@ -102,8 +102,8 @@ export const resetPassword = async (req: Request, res: Response) => {
 
 		sendInBackground(
 			user.email,
-			"Your Crysta password was changed",
-			"Your Crysta password was just changed and you were signed out everywhere. If this wasn't you, reset your password now and contact us.",
+			"Your enewa_collection password was changed",
+			"Your enewa_collection password was just changed and you were signed out everywhere. If this wasn't you, reset your password now and contact us.",
 			renderEmailTemplate({
 				preheader: "Your password was changed",
 				eyebrow: "Security",

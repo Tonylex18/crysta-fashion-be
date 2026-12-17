@@ -140,7 +140,7 @@ export const AdminSignUP = async (req: Request, res: Response) => {
     const text = `Your OTP for email verification is: ${otp}`;
     const html = renderOtpEmailTemplate({
       title: "Verify your admin email",
-      summary: "Use this verification code to confirm your admin account before accessing the Crysta dashboard.",
+      summary: "Use this verification code to confirm your admin account before accessing the enewa_collection dashboard.",
       otp,
       action: {
         label: "Open admin panel",
@@ -247,7 +247,7 @@ export const requestNewOTP = async (req: Request, res: Response) => {
     const text = `Your new OTP for email verification is: ${newOtp}`;
     const html = renderOtpEmailTemplate({
       title: "Your new admin verification code",
-      summary: "A fresh verification code was requested for your Crysta admin account.",
+      summary: "A fresh verification code was requested for your enewa_collection admin account.",
       otp: newOtp,
       action: {
         label: "Continue verification",

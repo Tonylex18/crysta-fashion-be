@@ -2,6 +2,7 @@ import { OrderStatus, PaymentStatus, RefundStatus, UserRole } from "../../genera
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
+import logger from "../../utils/logging";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
@@ -81,15 +82,15 @@ export const subscribeEmailToNewsletter = async (payload: {
     const text = [
       "Hello,",
       "",
-      "You have been subscribed to Crysta updates.",
+      "You have been subscribed to enewa_collection updates.",
       "You will receive new product drops, flash sales, promos, and order activity updates by email.",
     ].join("\n");
 
     const html = renderEmailTemplate({
-      preheader: "You are now subscribed to Crysta updates.",
+      preheader: "You are now subscribed to enewa_collection updates.",
       eyebrow: "Newsletter",
-      title: "Welcome to Crysta updates",
-      summary: "You are now subscribed to professional product, promo, and order activity updates from Crysta.",
+      title: "Welcome to enewa_collection updates",
+      summary: "You are now subscribed to professional product, promo, and order activity updates from enewa_collection.",
       greeting: "Hello,",
       highlights: [
         "New product drops and arrivals",
@@ -102,7 +103,13 @@ export const subscribeEmailToNewsletter = async (payload: {
       },
     });
 
-    await sendEmail(subscription.email, "Welcome to Crysta updates", text, html);
+    // Best effort: the subscription is already saved, so a mail failure must not fail the
+    // request (or the account signup that also calls this).
+    try {
+      await sendEmail(subscription.email, "Welcome to enewa_collection updates", text, html);
+    } catch (error: any) {
+      logger.errors.error(`Newsletter welcome email failed for subscription ${subscription.id}: ${error?.message}`);
+    }
   }
 
   return subscription;
@@ -173,7 +180,7 @@ export const sendOrderStatusEmail = async (order: any, status: OrderStatus | str
     `Payment status: ${formatPaymentStatusLabel(order.payment?.status || PaymentStatus.PENDING)}.`,
     `Order total: ${formatCurrency(order.totals?.grandTotalKobo || 0)}`,
     "",
-    "Thank you for shopping with Crysta.",
+    "Thank you for shopping with enewa_collection.",
   ].join("\n");
 
   const html = renderEmailTemplate({
@@ -290,7 +297,7 @@ export const sendContactAcknowledgementEmail = async (payload: { email: string }
     "We have received your message.",
     "Our team will review it and get back to you as soon as possible.",
     "",
-    "Thanks for contacting Crysta.",
+    "Thanks for contacting enewa_collection.",
   ].join("\n");
 
   const html = renderEmailTemplate({
@@ -380,7 +387,7 @@ export const sendDailyNewsletterDigest = async (slotStart: Date) => {
       const text = [
         "Hello,",
         "",
-        "Here is your Crysta daily update.",
+        "Here is your enewa_collection daily update.",
         "",
         products.length > 0 ? "New products:" : null,
         products.length > 0 ? productLines.join("\n") : null,
@@ -392,9 +399,9 @@ export const sendDailyNewsletterDigest = async (slotStart: Date) => {
         .join("\n");
 
       const html = renderEmailTemplate({
-        preheader: "Today’s new products, flash sales, and promos from Crysta.",
+        preheader: "Today’s new products, flash sales, and promos from enewa_collection.",
         eyebrow: "Daily digest",
-        title: "Your daily Crysta update",
+        title: "Your daily enewa_collection update",
         summary: "Here is a curated look at new arrivals and current promo activity.",
         highlights: [
           ...productLines,
@@ -418,7 +425,7 @@ export const sendDailyNewsletterDigest = async (slotStart: Date) => {
       if (claimed.count === 0) return;
 
       try {
-        await sendEmail(subscriber.email, "Your daily Crysta update", text, html);
+        await sendEmail(subscriber.email, "Your daily enewa_collection update", text, html);
       } catch (error) {
         await prisma.newsletterSubscription.update({
           where: { id: subscriber.id },
@@ -468,7 +475,7 @@ export const sendWeeklyAdminReports = async (slotStart: Date) => {
       const text = [
         `Hello ${admin.name || "Admin"},`,
         "",
-        "Here is your Crysta weekly report.",
+        "Here is your enewa_collection weekly report.",
         `Orders created: ${orders.length}`,
         `Revenue: ${formatCurrency(revenueKobo)}`,
         `Processing orders: ${processingCount}`,
@@ -479,9 +486,9 @@ export const sendWeeklyAdminReports = async (slotStart: Date) => {
       ].join("\n");
 
       const html = renderEmailTemplate({
-        preheader: "Your weekly Crysta sales report is ready.",
+        preheader: "Your weekly enewa_collection sales report is ready.",
         eyebrow: "Admin report",
-        title: "Weekly Crysta sales report",
+        title: "Weekly enewa_collection sales report",
         summary: "A weekly summary of store performance, stock pressure, and customer activity.",
         greeting: `Hello ${admin.name || "Admin"},`,
         metrics: [
@@ -514,7 +521,7 @@ export const sendWeeklyAdminReports = async (slotStart: Date) => {
       if (claimed.count === 0) return;
 
       try {
-        await sendEmail(admin.email, "Weekly Crysta sales report", text, html);
+        await sendEmail(admin.email, "Weekly enewa_collection sales report", text, html);
       } catch (error) {
         await prisma.adminNotificationPreference.update({
           where: { userId: admin.id },

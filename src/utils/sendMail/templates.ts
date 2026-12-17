@@ -22,7 +22,7 @@ type EmailTemplateOptions = {
   footerNote?: string;
 };
 
-const BRAND_NAME = "Crysta";
+const BRAND_NAME = "enewa_collection";
 const PRIMARY = "#11143b";
 const GOLD = "#b68a2f";
 const GREEN = "#1f7a4d";
@@ -132,7 +132,7 @@ export const renderEmailTemplate = ({
   secondaryAction,
   footerNote,
 }: EmailTemplateOptions) => {
-  const supportEmail = process.env.SUPPORT_EMAIL || process.env.EMAIL_USER || "support@crysta.store";
+  const supportEmail = process.env.SUPPORT_EMAIL || process.env.EMAIL_USER || "";
   const storeUrl = process.env.FRONTEND_URL || "http://localhost:5173";
 
   return `
@@ -204,7 +204,7 @@ export const renderEmailTemplate = ({
                     }
                     <div style="margin-top:28px;padding-top:22px;border-top:1px solid #eceef4;">
                       <p style="margin:0;font-size:13px;line-height:22px;color:${MUTED};">
-                        ${escapeHtml(footerNote || `Need help? Reply to this email or contact ${supportEmail}.`)}
+                        ${escapeHtml(footerNote || (supportEmail ? `Need help? Reply to this email or contact ${supportEmail}.` : "Need help? Reply to this email."))}
                       </p>
                       <p style="margin:12px 0 0;font-size:13px;line-height:22px;color:${MUTED};">
                         <a href="${escapeHtml(storeUrl)}" style="color:${GREEN};text-decoration:none;font-weight:700;">Visit ${BRAND_NAME}</a>
@@ -233,7 +233,7 @@ export const renderOtpEmailTemplate = (payload: {
     title: payload.title,
     summary: payload.summary,
     paragraphs: [
-      "Use the verification code below to continue. For security, only enter this code on the official Crysta website.",
+      "Use the verification code below to continue. For security, only enter this code on the official enewa_collection website.",
     ],
     highlights: [`Your one-time verification code is ${String(payload.otp)}`],
     action: payload.action,

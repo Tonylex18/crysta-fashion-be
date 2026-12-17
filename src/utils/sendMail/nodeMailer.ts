@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 
 const sendEmail = async (to: string, subject: string, text: string, html?: string) => {
   try {
-    const fromAddress = process.env.EMAIL_FROM || (process.env.EMAIL_USER ? `Crysta <${process.env.EMAIL_USER}>` : undefined);
+    const fromAddress = process.env.EMAIL_FROM || (process.env.EMAIL_USER ? `enewa_collection <${process.env.EMAIL_USER}>` : undefined);
 
     const transporter = nodemailer.createTransport({
       host: "smtp.gmail.com",
