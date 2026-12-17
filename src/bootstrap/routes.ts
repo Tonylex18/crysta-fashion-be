@@ -16,6 +16,7 @@ import reviewRoutes from "../modules/reviews/review.routes";
 import flashSaleRoutes from "../modules/flash-sales/flash-sale.routes";
 import contactRoutes from "../modules/contact/contact.routes";
 import newsletterRoutes from "../modules/newsletter/newsletter.routes";
+import { adminContentRoutes, publicContentRoutes } from "../modules/content/content.routes";
 
 const handleRoutes = (app: Application) => {
 	// health check
@@ -42,7 +43,9 @@ const handleRoutes = (app: Application) => {
 	app.use("/api/flash-sales", flashSaleRoutes)
 	app.use("/api/contact", contactRoutes)
 	app.use("/api/newsletter", newsletterRoutes)
+	app.use("/api/content", publicContentRoutes)
 	// admin routes
+	app.use("/api/admin/content", adminContentRoutes)
 	app.use("/api/admin", adminRoutes)
 
 	app.use(globalErrorHandler);
