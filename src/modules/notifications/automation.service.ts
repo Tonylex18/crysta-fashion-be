@@ -2,6 +2,7 @@ import { OrderStatus, PaymentStatus, RefundStatus, UserRole } from "../../genera
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
+import logger from "../../utils/logging";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
@@ -102,7 +103,13 @@ export const subscribeEmailToNewsletter = async (payload: {
       },
     });
 
-    await sendEmail(subscription.email, "Welcome to enewa_collection updates", text, html);
+    // Best effort: the subscription is already saved, so a mail failure must not fail the
+    // request (or the account signup that also calls this).
+    try {
+      await sendEmail(subscription.email, "Welcome to enewa_collection updates", text, html);
+    } catch (error: any) {
+      logger.errors.error(`Newsletter welcome email failed for subscription ${subscription.id}: ${error?.message}`);
+    }
   }
 
   return subscription;
