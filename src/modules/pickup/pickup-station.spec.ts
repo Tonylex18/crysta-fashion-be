@@ -48,7 +48,9 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-	await prisma.pickupStation.deleteMany({ where: { state: { in: [STATE, OFF_STATE] } } });
+	// Also by the run stamp: a station saved under another state (e.g. while a check is broken)
+	// must not outlive the run.
+	await prisma.pickupStation.deleteMany({ where: { OR: [{ state: { in: [STATE, OFF_STATE] } }, { name: { contains: String(stamp) } }] } });
 	await prisma.shippingRate.deleteMany({ where: { state: { in: [STATE, OFF_STATE] } } });
 	await prisma.refreshToken.deleteMany({ where: { userId: { in: userIds } } });
 	await prisma.adminRecoveryCode.deleteMany({ where: { userId: { in: userIds } } });
