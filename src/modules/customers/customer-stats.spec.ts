@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 
 import { app } from "../../app";
+import { adminSignIn } from "../../test-utils/admin-session";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
 import { getCustomerOrderStats, getStoreOrderStats } from "./customer-stats";
@@ -65,7 +66,7 @@ beforeAll(async () => {
 	await createOrder(unpaidOnly.id, { totalKobo: 700_000, payment: "PENDING" });
 	await createOrder(unpaidOnly.id, { totalKobo: 300_000, payment: null });
 
-	const login = await request(app).post("/api/admin/admin-login").send({ email: adminUser.email, password: PASSWORD });
+	const login = await adminSignIn(app, adminUser.email, PASSWORD);
 	expect(login.status).toBe(200);
 	const reauth = await request(app)
 		.post("/api/admin/auth/reauth")

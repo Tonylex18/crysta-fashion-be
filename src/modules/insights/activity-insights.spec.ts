@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 
 import { app } from "../../app";
+import { adminSignIn } from "../../test-utils/admin-session";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
 import { ActivityKind } from "../../generated/prisma/client";
@@ -111,7 +112,7 @@ describe("admin insights (GET /api/admin/insights/activity)", () => {
 
 	it("returns a daily trend whose totals add up, for 7, 30 or 90 days only", async () => {
 		const admin = await user("admin", "ADMIN");
-		const login = await request(app).post("/api/admin/admin-login").set("Origin", ORIGIN).send({ email: admin.email, password: PASSWORD });
+		const login = await adminSignIn(app, admin.email, PASSWORD);
 		const get = (query: string) => request(app).get(`/api/admin/insights/activity${query}`).set("Authorization", `Bearer ${login.body.accessToken}`);
 
 		expect((await get("?days=12")).status).toBe(400);

@@ -4,6 +4,7 @@ import request from "supertest";
 import jwt from "jsonwebtoken";
 
 import { app } from "../../app";
+import { adminSignIn } from "../../test-utils/admin-session";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
 import { REAUTH_TTL_SECONDS } from "../../shared/middleware/require-reauth";
@@ -32,7 +33,7 @@ afterAll(async () => {
 	await prisma.$disconnect();
 });
 
-const adminLogin = () => request(app).post("/api/admin/admin-login").send({ email: adminEmail, password: PASSWORD });
+const adminLogin = () => adminSignIn(app, adminEmail, PASSWORD);
 
 // A route that needs a re-auth grant (customer data).
 const customers = (accessToken: string, grant?: string) => {

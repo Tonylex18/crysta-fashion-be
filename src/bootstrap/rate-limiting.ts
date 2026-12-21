@@ -255,6 +255,8 @@ const handleRateLimiting = (app: Application) => {
 		"/api/admin/admin-signup",
 		"/api/admin/auth/refresh",
 		"/api/admin/auth/reauth",
+		"/api/admin/auth/2fa",
+		"/api/admin/2fa",
 	]) {
 		app.use(path, authLimiter);
 	}

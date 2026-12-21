@@ -32,6 +32,13 @@ adminRoutes.put('/notification-preferences', authenticate, authorizeRoles([Role.
 // Cookie routes (the refresh cookie is scoped to /api/admin/auth). SameSite=Strict plus an Origin check.
 adminRoutes.post('/auth/refresh', requireTrustedOrigin, adminController.refreshToken)
 adminRoutes.post('/auth/signout', requireTrustedOrigin, adminController.adminSignout)
+// Two-step sign-in, after the password (admin-login returns a challenge token, not a session).
+adminRoutes.post('/auth/2fa/setup', requireTrustedOrigin, adminController.startTwoFactorSetup)
+adminRoutes.post('/auth/2fa/enable', requireTrustedOrigin, adminController.confirmTwoFactorSetup)
+adminRoutes.post('/auth/2fa/verify', requireTrustedOrigin, adminController.verifyTwoFactor)
+adminRoutes.get('/2fa', authenticate, authorizeRoles([Role.ADMIN]), adminController.getTwoFactorStatus)
+adminRoutes.post('/2fa/recovery-codes', authenticate, authorizeRoles([Role.ADMIN]), requireReauth, adminController.regenerateRecoveryCodes)
+
 // Step-up: confirm the password to get a short-lived grant for sensitive actions.
 adminRoutes.post('/auth/reauth', requireTrustedOrigin, authenticate, authorizeRoles([Role.ADMIN]), adminController.adminReauth)
 

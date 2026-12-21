@@ -95,6 +95,16 @@ model User {
   refreshTokens     RefreshToken[]
   verificationCodes VerificationCode[]
   shopperActivity   ShopperActivity[]
+  recoveryCodes     AdminRecoveryCode[]
+
+  /// Admin two-step sign-in (TOTP). Secrets are encrypted (AES-256-GCM, TOTP_ENCRYPTION_KEY).
+  /// totpSecret is the confirmed one; totpPendingSecret is set while the admin is enrolling.
+  totpSecret        String?
+  totpPendingSecret String?
+  /// When two-step sign-in was turned on. Null = not set up yet (the admin must set it up at sign-in).
+  totpEnabledAt     DateTime?
+  /// The last 30-second time step a code was accepted for, so a code can't be used twice.
+  totpLastStep      Int?
 
   /// When the shopper allowed personalisation (recently viewed, suggestions). Null = not allowed.
   personalisationConsentAt DateTime?
@@ -102,6 +112,19 @@ model User {
   personalisationWithdrawnAt DateTime?
 
   @@index([email])
+}
+
+/// One-time recovery codes for an admin who has lost their authenticator. Only an HMAC of each
+/// code is stored (CODE_HASH_SECRET). A used code is kept with usedAt set; a new set replaces all.
+model AdminRecoveryCode {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
 }
 
 // One row per issued refresh token. Only a SHA-256 hash of the token is stored.

@@ -4,6 +4,7 @@ import request from "supertest";
 import crypto from "crypto";
 
 import { app } from "../../app";
+import { adminSignIn } from "../../test-utils/admin-session";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
 import { signAccessToken } from "../../utils/auth-session";
@@ -43,7 +44,7 @@ beforeAll(async () => {
 	adminId = admin.id;
 	customerToken = signAccessToken({ id: customer.id, email: customer.email, role: "USER" as any }, crypto.randomUUID());
 
-	const login = await request(app).post("/api/admin/admin-login").send({ email: adminEmail, password: PASSWORD });
+	const login = await adminSignIn(app, adminEmail, PASSWORD);
 	adminToken = login.body.accessToken;
 	reauthToken = login.body.reauthToken;
 
@@ -225,7 +226,7 @@ describe("content manager: drafts, publishing and preview", () => {
 	});
 
 	it("stops honouring a preview token once its admin session is signed out", async () => {
-		const login = await request(app).post("/api/admin/admin-login").send({ email: adminEmail, password: PASSWORD });
+		const login = await adminSignIn(app, adminEmail, PASSWORD);
 		const token = (
 			await request(app).post("/api/admin/content/preview-token").set("Authorization", `Bearer ${login.body.accessToken}`)
 		).body.data.token;
@@ -239,7 +240,7 @@ describe("content manager: drafts, publishing and preview", () => {
 		expect(after.body.data.some((item: any) => item.id === id)).toBe(false);
 
 		// Later tests need a live session again.
-		const again = await request(app).post("/api/admin/admin-login").send({ email: adminEmail, password: PASSWORD });
+		const again = await adminSignIn(app, adminEmail, PASSWORD);
 		adminToken = again.body.accessToken;
 		reauthToken = again.body.reauthToken;
 	});
