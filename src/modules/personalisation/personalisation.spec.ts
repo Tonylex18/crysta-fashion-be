@@ -92,7 +92,7 @@ describe("history is kept without asking", () => {
 	it("records and merges for any signed-in shopper, and the consent routes are gone", async () => {
 		const s = await shopper();
 		expect((await s.post("/api/user/activity/views", { productId: shown[0] })).status).toBe(204);
-		const merge = await s.post("/api/user/activity/merge", { views: [{ id: shown[1], at: new Date(Date.now() - 1000).toISOString() }] });
+		const merge = await s.post("/api/user/activity/merge", { views: [{ id: shown[1], at: new Date(Date.now() - 60 * 60 * 1000).toISOString() }] });
 		expect(merge.status).toBe(204);
 		expect(await recentIds(s)).toEqual([shown[0], shown[1]]);
 		expect((await s.get("/api/user/personalisation")).status).toBe(404);
