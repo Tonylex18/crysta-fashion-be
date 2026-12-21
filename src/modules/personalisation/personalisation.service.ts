@@ -152,8 +152,6 @@ export const shopperHistory = async (userId: string, now = new Date()): Promise<
 	return { viewedIds, searchTerms, categoryIds };
 };
 
-export const clearHistory = (userId: string) => prisma.shopperActivity.deleteMany({ where: { userId } });
-
 /** Daily clean-up: removes history older than the window. Safe to repeat. */
 export const purgeExpiredShopperActivity = async (now = new Date()) => {
 	const { count } = await prisma.shopperActivity.deleteMany({ where: { occurredAt: { lte: historyCutoff(now) } } });

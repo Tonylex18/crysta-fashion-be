@@ -82,7 +82,6 @@ describe("personalisation routes need a signed-in shopper", () => {
 			request(app).post("/api/user/activity/views").send({ productId: shown[0] }),
 			request(app).post("/api/user/activity/merge").send({ views: [] }),
 			request(app).get("/api/user/activity/recently-viewed"),
-			request(app).delete("/api/user/activity"),
 		];
 		for (const res of await Promise.all(checks)) expect(res.status).toBe(401);
 	});
@@ -202,16 +201,12 @@ describe("expiry and the daily clean-up job", () => {
 	});
 });
 
-describe("clearing and deleting", () => {
-	it("clear history removes only the shopper's own rows", async () => {
-		const a = await shopper();
-		const b = await shopper();
-		await a.post("/api/user/activity/views", { productId: shown[0] });
-		await b.post("/api/user/activity/views", { productId: shown[0] });
-		const res = await a.del("/api/user/activity");
-		expect(res.status).toBe(200);
-		expect(await rows(a.id)).toHaveLength(0);
-		expect(await rows(b.id)).toHaveLength(1);
+describe("removing history", () => {
+	it("there is no route to clear it", async () => {
+		const s = await shopper();
+		await s.post("/api/user/activity/views", { productId: shown[0] });
+		expect((await s.del("/api/user/activity")).status).toBe(404);
+		expect(await rows(s.id)).toHaveLength(1);
 	});
 
 	it("deleting the account or the product removes the history with it", async () => {

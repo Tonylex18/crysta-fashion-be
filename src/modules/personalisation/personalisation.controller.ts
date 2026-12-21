@@ -7,7 +7,6 @@ import { SHOP_VISIBLE } from "../products/product-visibility";
 import { basedOnSearch, categoriesOfProducts, categoriesOfSearches, recommended } from "../products/product-suggestions";
 import { ActivityKind } from "../../generated/prisma/client";
 import {
-	clearHistory,
 	entryKey,
 	MAX_ACTIVITY,
 	recentViewIds,
@@ -148,18 +147,5 @@ export const getRecentlyViewedForUser = async (req: Request, res: Response) => {
 	} catch (error) {
 		logFailure("recently viewed", error);
 		return res.status(500).json({ success: false, message: HISTORY_FAILED });
-	}
-};
-
-/** DELETE /api/user/activity: clears the shopper's own history (no re-auth, by decision). */
-export const clearActivity = async (req: Request, res: Response) => {
-	const userId = userIdOf(req);
-	if (!userId) return unauthorised(res);
-	try {
-		await clearHistory(userId);
-		return res.status(200).json({ success: true, message: "History cleared." });
-	} catch (error) {
-		logFailure("clear", error);
-		return res.status(500).json({ success: false, message: SAVE_FAILED });
 	}
 };

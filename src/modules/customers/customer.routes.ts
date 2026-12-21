@@ -9,7 +9,7 @@ import { activityLimiter, emailSendGuards, passwordCheckLimiter, phoneSendGuards
 import { requireTurnstile } from "../../shared/middleware/require-turnstile";
 import { requestPasswordReset, resetPassword } from "./password-reset.controller";
 import { changePhone, loadCustomerPhone, sendPhoneCode, verifyPhoneCode } from "./phone-verification.controller";
-import { clearActivity, getBasedOnSearchForUser, getRecentlyViewedForUser, getRecommendedForUser, mergeActivity, recordCategoryVisit, recordProductView, recordSearch } from "../personalisation/personalisation.controller";
+import { getBasedOnSearchForUser, getRecentlyViewedForUser, getRecommendedForUser, mergeActivity, recordCategoryVisit, recordProductView, recordSearch } from "../personalisation/personalisation.controller";
 
 const userRoutes = express.Router();
 
@@ -35,7 +35,8 @@ userRoutes.get('/get-delivery-details', authenticate, userController.getDelivery
 userRoutes.put('/update-delivery-information', authenticate, userController.updateDeliveryInformation)
 userRoutes.get('/addresses', authenticate, userController.getSavedAddresses)
 userRoutes.post('/addresses', authenticate, userController.saveAddress)
-// Personalisation history (recently viewed, suggestions). Clearing it needs no re-auth.
+// Personalisation history (recently viewed, suggestions). There is no route to clear it: it goes
+// only with the 90-day expiry or when the account is deleted.
 userRoutes.post('/activity/views', authenticate, activityLimiter, recordProductView)
 userRoutes.post('/activity/searches', authenticate, activityLimiter, recordSearch)
 userRoutes.post('/activity/categories', authenticate, activityLimiter, recordCategoryVisit)
@@ -43,6 +44,5 @@ userRoutes.post('/activity/merge', authenticate, activityLimiter, mergeActivity)
 userRoutes.get('/activity/recently-viewed', authenticate, getRecentlyViewedForUser)
 userRoutes.get('/activity/based-on-search', authenticate, getBasedOnSearchForUser)
 userRoutes.get('/activity/recommended', authenticate, getRecommendedForUser)
-userRoutes.delete('/activity', authenticate, activityLimiter, clearActivity)
 
 export default userRoutes;
