@@ -1,4 +1,5 @@
 import { maskPhone } from "../phone";
+import { phoneVerificationEnabled } from "../../config/features";
 
 /**
  * Sends a text message through Termii (https://developers.termii.com/messaging-api).
@@ -8,10 +9,15 @@ import { maskPhone } from "../phone";
  * Outside production, with no key set, the message is printed to the console instead, so
  * phone verification can be tried locally without sending real SMS.
  *
+ * Refuses to send anything while PHONE_VERIFICATION_ENABLED is off (no request is made).
+ *
  * `to` is in +234XXXXXXXXXX form. Throws if the message wasn't accepted; error messages never
  * include the API key or the message text.
  */
 export const sendSms = async (to: string, text: string): Promise<void> => {
+	if (!phoneVerificationEnabled()) {
+		throw new Error("SMS is switched off (PHONE_VERIFICATION_ENABLED is not true)");
+	}
 	const apiKey = process.env.TERMII_API_KEY?.trim();
 	const senderId = process.env.TERMII_SENDER_ID?.trim();
 

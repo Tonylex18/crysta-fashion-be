@@ -1,12 +1,14 @@
 import "dotenv/config";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 
 // Texts are captured instead of sent; failSms makes the next send fail.
 const texts: Array<{ to: string; text: string }> = [];
 let failSms = false;
+const smsSends = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../utils/sms/termii", () => ({
 	sendSms: vi.fn(async (to: string, text: string) => {
+		smsSends.count++;
 		if (failSms) throw new Error("Termii unavailable");
 		texts.push({ to, text });
 	}),
@@ -47,7 +49,13 @@ const verify = (c: Customer, code: string) => c.as("post", "/api/user/phone/veri
 const lastCodeTo = (phone: string) => [...texts].reverse().find((t) => t.to === phone)?.text.match(/\b(\d{6})\b/)?.[1];
 const wrongCode = (code: string) => String((Number(code) + 1) % 1_000_000).padStart(6, "0");
 
+// Phone verification is off by default (launch); these tests switch it on, except where noted.
+beforeEach(() => {
+	process.env.PHONE_VERIFICATION_ENABLED = "true";
+});
+
 afterEach(() => {
+	delete process.env.PHONE_VERIFICATION_ENABLED;
 	failSms = false;
 	delete process.env.RATE_LIMITS_IN_TESTS;
 });
@@ -82,8 +90,14 @@ describe("phone at signup", () => {
 	const signUp = (phone?: string) =>
 		request(app).post("/api/user/sign-up").send({ name: "Signup Phone", email: `signup-phone-${stamp}-${seq++}@example.com`, password: PASSWORD, phone });
 
-	it("requires a valid Nigerian number", async () => {
-		expect((await signUp(undefined)).status).toBe(400);
+	it("treats the number as optional, but a given one must be a valid Nigerian number", async () => {
+		for (const phone of [undefined, "", "   "]) {
+			const res = await signUp(phone);
+			expect(res.status).toBe(201);
+			const user = await prisma.user.findUniqueOrThrow({ where: { email: res.body.email } });
+			userIds.push(user.id);
+			expect(user.phone).toBeNull();
+		}
 		const bad = await signUp("12345");
 		expect(bad.status).toBe(400);
 		expect(bad.body.message).toMatch(/Nigerian mobile number/);
@@ -98,6 +112,40 @@ describe("phone at signup", () => {
 		expect(user.phone).toBe("+2348035550101");
 		expect(user.phoneVerifiedAt).toBeNull();
 		expect(user.isEmailVerified).toBe(false);
+	});
+});
+
+describe("with phone verification switched off (the launch default)", () => {
+	beforeEach(() => {
+		delete process.env.PHONE_VERIFICATION_ENABLED;
+	});
+
+	it("answers the SMS routes at once with no text sent, signed in or not", async () => {
+		const c = await createCustomer();
+		const before = smsSends.count;
+		for (const res of [await sendCode(c), await verify(c, "123456"), await request(app).post("/api/user/phone/send-code").send({})]) {
+			expect(res.status).toBe(404);
+			expect(res.body).toMatchObject({ success: false, code: "PHONE_VERIFICATION_OFF" });
+		}
+		expect(smsSends.count).toBe(before);
+		expect(await prisma.verificationCode.count({ where: { userId: c.user.id } })).toBe(0);
+	});
+
+	it("tells the storefront it's off, so no verify banner is shown", async () => {
+		const c = await createCustomer();
+		expect(await profile(c)).toMatchObject({ phone: c.user.phone, phoneVerified: false, phoneVerificationEnabled: false });
+		process.env.PHONE_VERIFICATION_ENABLED = "true";
+		expect(await profile(c)).toMatchObject({ phoneVerificationEnabled: true });
+	});
+
+	it("still lets a customer add or change their number (no code needed)", async () => {
+		const c = await createCustomer(null);
+		const before = smsSends.count;
+		const phone = newPhone();
+		const res = await c.as("put", "/api/user/phone").send({ phone, password: PASSWORD });
+		expect(res.status).toBe(200);
+		expect(await profile(c)).toMatchObject({ phone, phoneVerified: false });
+		expect(smsSends.count).toBe(before);
 	});
 });
 
