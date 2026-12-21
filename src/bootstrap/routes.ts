@@ -18,7 +18,8 @@ import contactRoutes from "../modules/contact/contact.routes";
 import newsletterRoutes from "../modules/newsletter/newsletter.routes";
 import { adminContentRoutes, publicContentRoutes } from "../modules/content/content.routes";
 import { adminInsightsRoutes, publicActivityRoutes } from "../modules/insights/activity-insights.routes";
-import { adminPickupStationRoutes, publicPickupStationRoutes } from "../modules/pickup/pickup.routes";
+import { adminPickupOrderRoutes, adminPickupStationRoutes, publicPickupStationRoutes } from "../modules/pickup/pickup.routes";
+import { customerNotificationRoutes } from "../modules/notifications/customer-notification.routes";
 
 const handleRoutes = (app: Application) => {
 	// health check
@@ -30,6 +31,7 @@ const handleRoutes = (app: Application) => {
 	});
 
     // user routes
+    app.use("/api/user/notifications", customerNotificationRoutes)
     app.use("/api/user", userRoutes)
     app.use("/api/cart", CartRoutes)
     app.use("/api/checkout", checkoutRoutes)
@@ -52,6 +54,7 @@ const handleRoutes = (app: Application) => {
 	app.use("/api/admin/content", adminContentRoutes)
 	app.use("/api/admin/insights", adminInsightsRoutes)
 	app.use("/api/admin/pickup-stations", adminPickupStationRoutes)
+	app.use("/api/admin/pickup-orders", adminPickupOrderRoutes)
 	app.use("/api/admin", adminRoutes)
 
 	app.use(globalErrorHandler);

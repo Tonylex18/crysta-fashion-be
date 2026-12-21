@@ -5,6 +5,7 @@ import { OrderStatus, PaymentStatus, RefundStatus } from "../../generated/prisma
 import { reconcileRefundStatus, refundViaPaystack } from "../payments/refund.service";
 import { sendOrderStatusEmail, sendPaymentStatusEmail } from "../notifications/automation.service";
 import { getStoreOrderStats } from "./customer-stats";
+import { canTransitionOrder, PICKUP_STEPS, transitionErrorMessage } from "./order-status";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -118,6 +119,12 @@ export const mapOrder = (order: any) => {
 				logistics_phone: order.pickup.logisticsPhone,
 				contact_name: order.pickup.contactName,
 				contact_phone: order.pickup.contactPhone,
+				driver_name: order.pickup.driverName ?? null,
+				driver_phone: order.pickup.driverPhone ?? null,
+				waybill_number: order.pickup.waybillNumber ?? null,
+				dispatched_at: order.pickup.dispatchedAt ?? null,
+				ready_at: order.pickup.readyAt ?? null,
+				collected_at: order.pickup.collectedAt ?? null,
 			  }
 			: null,
 		totals: order.totals
@@ -318,33 +325,6 @@ const SYSTEM_PAYMENT_STATUSES = new Set<PaymentStatus>([
 	PaymentStatus.FAILED_FULFILLMENT,
 ]);
 
-// Allowed next steps for each order status. DELIVERED and CANCELLED are final.
-// Shipped orders can't be cancelled here: they need a return first.
-const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
-	[OrderStatus.PENDING_FULFILLMENT]: [OrderStatus.PROCESSING, OrderStatus.CANCELLED],
-	[OrderStatus.PROCESSING]: [OrderStatus.SHIPPED, OrderStatus.CANCELLED],
-	[OrderStatus.SHIPPED]: [OrderStatus.DELIVERED],
-	[OrderStatus.DELIVERED]: [],
-	[OrderStatus.CANCELLED]: [],
-	// Pickup steps: not reachable from this form; set by the pickup dispatch flow (a later change).
-	[OrderStatus.DISPATCHED]: [],
-	[OrderStatus.READY_FOR_PICKUP]: [],
-	[OrderStatus.COLLECTED]: [],
-};
-
-const canTransitionOrder = (from: OrderStatus, to: OrderStatus) =>
-	ORDER_STATUS_TRANSITIONS[from]?.includes(to) ?? false;
-
-const transitionErrorMessage = (from: OrderStatus, to: OrderStatus) => {
-	// Same words as the admin status dropdown.
-	const label = (status: OrderStatus) =>
-		status === OrderStatus.PENDING_FULFILLMENT ? "pending" : status.toLowerCase();
-	const next = ORDER_STATUS_TRANSITIONS[from] ?? [];
-	return next.length
-		? `Can't change a ${label(from)} order to ${label(to)}. Allowed: ${next.map(label).join(", ")}`
-		: `This order is ${label(from)} and can't be changed`;
-};
-
 export const updateOrderStatus = async (req: Request, res: Response) => {
 	try {
 		const role = req.user?.role;
@@ -382,8 +362,13 @@ export const updateOrderStatus = async (req: Request, res: Response) => {
 		if (parsed === OrderStatus.CANCELLED) {
 			return res.status(400).json({ message: "Use the cancel action to cancel an order" });
 		}
-		if (!canTransitionOrder(existingOrder.status, parsed)) {
-			return res.status(409).json({ message: transitionErrorMessage(existingOrder.status, parsed) });
+		// Pickup steps record the driver and notify the customer, so they have their own actions.
+		if (PICKUP_STEPS.has(parsed)) {
+			return res.status(400).json({ message: "Use the Dispatch, Ready for pickup and Collected actions for pickup orders" });
+		}
+		const isPickup = Boolean(existingOrder.pickup);
+		if (!canTransitionOrder(existingOrder.status, parsed, isPickup)) {
+			return res.status(409).json({ message: transitionErrorMessage(existingOrder.status, parsed, isPickup) });
 		}
 
 		// Only update if the status is still the one we checked, so two admins can't skip a step.
@@ -496,8 +481,9 @@ export const cancelOrder = async (req: Request, res: Response) => {
 		if (!order) {
 			return res.status(404).json({ message: "Order not found" });
 		}
-		if (!canTransitionOrder(order.status, OrderStatus.CANCELLED)) {
-			return res.status(409).json({ message: transitionErrorMessage(order.status, OrderStatus.CANCELLED) });
+		const isPickup = Boolean(order.pickup);
+		if (!canTransitionOrder(order.status, OrderStatus.CANCELLED, isPickup)) {
+			return res.status(409).json({ message: transitionErrorMessage(order.status, OrderStatus.CANCELLED, isPickup) });
 		}
 
 		// Conditional, so a double click or two admins can't cancel (and refund) twice.
