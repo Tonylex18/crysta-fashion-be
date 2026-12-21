@@ -1,13 +1,15 @@
 import "dotenv/config";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
+import { strFromU8, unzipSync } from "fflate";
 
 import { app } from "../../app";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
-import { adminSignIn, expirePasswordCheck } from "../../test-utils/admin-session";
+import { adminSignIn, confirmPassword, expirePasswordCheck } from "../../test-utils/admin-session";
 import { lagosDate } from "./activity-insights.service";
-import { getOverview, parseRange } from "./overview.service";
+import { buildXlsx, exportFileName, safeText } from "./export.service";
+import { exportOrders, getOverview, parseRange } from "./overview.service";
 
 // Fixtures live in March 2099 (current period 1-7 March, previous 22-28 February) so other data in
 // the dev database can't change the figures. "Needs attention" fixtures are dated January 2000, so
@@ -307,6 +309,125 @@ describe("GET /api/admin/insights/overview", () => {
 		expect((await get(RANGE, customerToken)).status).toBe(403);
 		await expirePasswordCheck(adminToken);
 		const stale = await get(RANGE);
+		expect(stale.status).toBe(403);
+		expect(stale.body.code).toBe("REAUTH_REQUIRED");
+	});
+});
+
+// --- Export -------------------------------------------------------------------------------
+
+/** The XML files inside an .xlsx (a zip), by path. */
+const unzipXlsx = (file: Buffer) => Object.fromEntries(Object.entries(unzipSync(new Uint8Array(file))).map(([path, data]) => [path, strFromU8(data)]));
+/** Supertest parser that keeps a binary body as a Buffer (the response is a Node stream at run time). */
+const binary = (res: unknown, done: (error: Error | null, body: Buffer) => void) => {
+	const stream = res as NodeJS.ReadableStream;
+	const chunks: Buffer[] = [];
+	stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+	stream.on("end", () => done(null, Buffer.concat(chunks)));
+};
+/** Excel's serial number for a Lagos wall-clock time given as UTC fields. */
+const excelSerial = (utc: number) => (utc - Date.UTC(1899, 11, 30)) / 86_400_000;
+
+describe("dashboard export contents", () => {
+	it("lists every order of the range oldest first, paid or not, without test orders, with refunds", async () => {
+		process.env.PAYSTACK_SECRET_KEY = "sk_live_overview_fixture";
+		const { orders, truncated } = await exportOrders(parseRange(RANGE.from, RANGE.to));
+		expect(truncated).toBe(false);
+		expect(orders.map((o) => o.id)).toEqual([ids.I, ids.A, ids.C, ids.D, ids.F, ids.B]);
+		expect(orders.find((o) => o.id === ids.F)).toMatchObject({ status: "DELIVERED", paymentStatus: "REFUNDED", itemCount: 4, totalKobo: 11_000, refundedKobo: 2_000 });
+		expect(orders.find((o) => o.id === ids.D)).toMatchObject({ paymentStatus: "PENDING", refundedKobo: 0 });
+		// No customer details at all, not even the user id.
+		expect(Object.keys(orders[0]).sort()).toEqual(["createdAt", "id", "itemCount", "paymentStatus", "refundedKobo", "status", "totalKobo"]);
+	});
+
+	it("keeps text that looks like a formula as text, and writes no formulas", async () => {
+		expect(["=1+1", "+234", "-5", "@SUM(A1)", "\t=x", "\r=x", "Dress", "a=b", ""].map(safeText)).toEqual(["'=1+1", "'+234", "'-5", "'@SUM(A1)", "'\t=x", "'\r=x", "Dress", "a=b", ""]);
+		const overview = await live();
+		const evil = '=HYPERLINK("http://example.com","click")';
+		const report = {
+			overview: {
+				...overview,
+				revenueByCategory: [{ categoryId: null, name: evil, units: 1, revenueKobo: 100 }],
+				topProducts: { byUnits: [{ productId: null, name: "@SUM(A1:A9)", units: 1, revenueKobo: 100 }], byRevenue: [{ productId: null, name: "+2348000000000", units: 1, revenueKobo: 100 }] },
+			},
+			orders: [],
+			truncated: false,
+			generatedAt: new Date(),
+		};
+		const files = unzipXlsx(await buildXlsx(report));
+		const strings = files["xl/sharedStrings.xml"];
+		expect(strings).toMatch(/('|&apos;|&#39;)=HYPERLINK\(/);
+		expect(strings).toMatch(/('|&apos;|&#39;)@SUM\(A1:A9\)/);
+		expect(strings).toMatch(/('|&apos;|&#39;)\+2348000000000/);
+		expect(strings).not.toMatch(/<t[^>]*>=HYPERLINK/);
+		for (const [path, xml] of Object.entries(files)) if (path.startsWith("xl/worksheets/")) expect(xml).not.toContain("<f>");
+	});
+
+	it("names the file after the range", () => {
+		expect(exportFileName({ from: "2099-03-01", to: "2099-03-07", days: 7 }, "xlsx")).toBe("enewa_collection-sales-2099-03-01-to-2099-03-07.xlsx");
+		expect(exportFileName({ from: "2099-03-07", to: "2099-03-07", days: 1 }, "pdf")).toBe("enewa_collection-sales-2099-03-07.pdf");
+	});
+});
+
+describe("GET /api/admin/insights/export", () => {
+	const get = (query: Record<string, string>, token = adminToken) =>
+		request(app).get("/api/admin/insights/export").query(query).set("Authorization", `Bearer ${token}`).buffer(true).parse(binary);
+
+	beforeAll(async () => {
+		// The overview tests above end by expiring this session's password check.
+		expect((await confirmPassword(app, adminToken, PASSWORD)).status).toBe(200);
+	});
+
+	it("downloads an Excel workbook named after the range, with every sheet and no customer details", async () => {
+		const res = await get({ ...RANGE, format: "xlsx" });
+		expect(res.status).toBe(200);
+		expect(res.headers["content-type"]).toContain("spreadsheetml.sheet");
+		expect(res.headers["content-disposition"]).toBe('attachment; filename="enewa_collection-sales-2099-03-01-to-2099-03-07.xlsx"');
+		expect(res.headers["cache-control"]).toBe("no-store");
+
+		const files = unzipXlsx(res.body as Buffer);
+		const sheetNames = [...files["xl/workbook.xml"].matchAll(/<sheet [^>]*name="([^"]+)"/g)].map((m) => m[1]);
+		expect(sheetNames).toEqual(["Summary", "Sales per day", "Orders by status", "Categories", "Top products by units", "Top products by sales", "Orders"]);
+		const all = Object.values(files).join("\n");
+		expect(all).toContain(`#${ids.A.slice(-8).toUpperCase()}`);
+		expect(all).not.toContain(`#${ids.G.slice(-8).toUpperCase()}`); // test-mode order, live key
+		expect(all).not.toContain(`#${ids.E.slice(-8).toUpperCase()}`); // 8 March in Lagos
+
+		const people = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { email: true, name: true } });
+		for (const person of people) {
+			expect(all).not.toContain(person.email);
+			if (person.name) expect(all).not.toContain(person.name);
+		}
+
+		// The first order (I) was placed at 23:30 UTC on 28 Feb = 00:30 on 1 March in Lagos.
+		const orders = files["xl/worksheets/sheet7.xml"];
+		const placed = Number(orders.match(/<c r="B2"[^>]*><v>([^<]+)<\/v>/)?.[1]);
+		expect(placed).toBeCloseTo(excelSerial(Date.UTC(2099, 2, 1, 0, 30)), 6);
+		// Revenue on the summary is in naira: 55,000 kobo = 550.
+		expect(files["xl/worksheets/sheet1.xml"]).toMatch(/<v>550<\/v>/);
+	});
+
+	it("downloads a PDF named after the range", async () => {
+		const res = await get({ ...RANGE, format: "pdf" });
+		expect(res.status).toBe(200);
+		expect(res.headers["content-type"]).toBe("application/pdf");
+		expect(res.headers["content-disposition"]).toBe('attachment; filename="enewa_collection-sales-2099-03-01-to-2099-03-07.pdf"');
+		const body = res.body as Buffer;
+		expect(body.subarray(0, 5).toString()).toBe("%PDF-");
+	});
+
+	it("checks the format and the dates", async () => {
+		expect((await get({ ...RANGE })).status).toBe(400);
+		expect((await get({ ...RANGE, format: "csv" })).status).toBe(400);
+		expect((await get({ from: "2099-03-07", to: "2099-03-01", format: "pdf" })).status).toBe(400);
+		expect((await get({ from: "2097-01-01", to: "2099-03-07", format: "xlsx" })).status).toBe(400);
+	});
+
+	it("is for admins only, and needs a recent password check", async () => {
+		expect((await request(app).get("/api/admin/insights/export").query({ ...RANGE, format: "xlsx" })).status).toBe(401);
+		expect((await get({ ...RANGE, format: "xlsx" }, customerToken)).status).toBe(403);
+		await expirePasswordCheck(adminToken);
+		const stale = await request(app).get("/api/admin/insights/export").query({ ...RANGE, format: "xlsx" }).set("Authorization", `Bearer ${adminToken}`);
 		expect(stale.status).toBe(403);
 		expect(stale.body.code).toBe("REAUTH_REQUIRED");
 	});

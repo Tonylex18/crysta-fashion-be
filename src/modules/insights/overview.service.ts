@@ -245,6 +245,48 @@ const needsAttention = async (exclude: boolean) => {
 	return { toFulfil, awaitingPayment, refundProblems };
 };
 
+// --- Orders for the export ----------------------------------------------------------------
+
+/** The most orders one export lists; past this, the file says the list was cut short. */
+export const EXPORT_ORDER_LIMIT = 5000;
+
+export type ExportOrder = {
+	id: string;
+	createdAt: Date;
+	status: string;
+	paymentStatus: string | null;
+	itemCount: number;
+	totalKobo: number;
+	refundedKobo: number;
+};
+
+/**
+ * Every order placed in the range (paid or not; test orders left out with a live key), oldest
+ * first, for the export. No customer details: the query doesn't touch the User table, so a shared
+ * or lost file can't expose a shopper.
+ */
+export const exportOrders = async (range: OverviewRange) => {
+	const rows = await prisma.$queryRaw<Array<Omit<ExportOrder, "totalKobo" | "refundedKobo"> & { totalKobo: bigint; refundedKobo: bigint }>>`
+		SELECT o."id", o."createdAt", o."status"::text AS "status", p."status"::text AS "paymentStatus",
+			COALESCE(i."itemCount", 0)::int AS "itemCount",
+			COALESCE(t."grandTotalKobo", i."itemsKobo", 0)::bigint AS "totalKobo",
+			COALESCE((SELECT SUM(rf."amountKobo") FROM "Refund" rf WHERE rf."orderId" = o."id" AND rf."status" = 'SUCCESS'), 0)::bigint AS "refundedKobo"
+		FROM "Order" o
+		LEFT JOIN "OrderPayment" p ON p."orderId" = o."id"
+		LEFT JOIN "OrderTotals" t ON t."orderId" = o."id"
+		LEFT JOIN LATERAL (
+			SELECT SUM(oi."quantity") AS "itemCount", SUM(oi."priceKobo"::bigint * oi."quantity") AS "itemsKobo"
+			FROM "OrderItem" oi WHERE oi."orderId" = o."id"
+		) i ON true
+		WHERE ${placedIn(range)} ${notTest(excludesTestPayments())}
+		ORDER BY o."createdAt" ASC, o."id" ASC
+		LIMIT ${EXPORT_ORDER_LIMIT + 1}`;
+	return {
+		truncated: rows.length > EXPORT_ORDER_LIMIT,
+		orders: rows.slice(0, EXPORT_ORDER_LIMIT).map((row): ExportOrder => ({ ...row, totalKobo: Number(row.totalKobo), refundedKobo: Number(row.refundedKobo) })),
+	};
+};
+
 // --- The overview -------------------------------------------------------------------------
 
 /** Percentage change from previous to current, one decimal; null when there's nothing to compare with. */

@@ -5,7 +5,7 @@ import { Role } from "../../shared/enums/user-role.enum";
 import { activityEventLimiter } from "../../bootstrap/rate-limiting";
 import { requireReauth } from "../../shared/middleware/require-reauth";
 import { getActivityInsightsForAdmin, recordGuestEvent } from "./activity-insights.controller";
-import { getOverviewForAdmin } from "./overview.controller";
+import { exportOverviewForAdmin, getOverviewForAdmin } from "./overview.controller";
 
 /** /api/activity: guests' events, counted in store-wide totals only. */
 export const publicActivityRoutes = express.Router();
@@ -17,3 +17,5 @@ adminInsightsRoutes.get("/activity", authenticate, authorizeRoles([Role.ADMIN]),
 // The overview lists orders with customer names, so it needs a recent password check like the
 // orders and customers pages.
 adminInsightsRoutes.get("/overview", authenticate, authorizeRoles([Role.ADMIN]), requireReauth, getOverviewForAdmin);
+// The export is a file that leaves the admin app, so it needs the same recent password check.
+adminInsightsRoutes.get("/export", authenticate, authorizeRoles([Role.ADMIN]), requireReauth, exportOverviewForAdmin);
