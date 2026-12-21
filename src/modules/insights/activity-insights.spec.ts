@@ -72,12 +72,14 @@ describe("guest events (POST /api/activity/events)", () => {
 	});
 
 	it("does not count personal-looking terms or ids for nothing real, and refuses unknown kinds", async () => {
-		const before = await prisma.activityDailyCount.count();
+		const unknown = crypto.randomUUID();
 		expect((await event({ kind: "search", term: "me@example.com" })).status).toBe(204);
 		expect((await event({ kind: "search", term: "call 08031234567" })).status).toBe(204);
-		expect((await event({ kind: "view", id: crypto.randomUUID() })).status).toBe(204);
+		expect((await event({ kind: "view", id: unknown })).status).toBe(204);
 		expect((await event({ kind: "view", id: "not-an-id" })).status).toBe(204);
-		expect(await prisma.activityDailyCount.count()).toBe(before);
+		// Only the keys sent here: other test files add counters at the same time.
+		const sent = ["me@example.com", "call 08031234567", unknown, "not-an-id"];
+		expect(await prisma.activityDailyCount.count({ where: { key: { in: sent } } })).toBe(0);
 		expect((await event({ kind: "purchase", id: viewed })).status).toBe(400);
 	});
 });
