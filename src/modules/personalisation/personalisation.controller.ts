@@ -4,7 +4,7 @@ import { logSafeFailure } from "./safe-log";
 import { getCurrentFlashSale } from "../flash-sales/flash-sale.service";
 import { mapProduct } from "../products/product.controller";
 import { SHOP_VISIBLE } from "../products/product-visibility";
-import { basedOnSearch, categoriesOfProducts, recommended } from "../products/product-suggestions";
+import { basedOnSearch, categoriesOfProducts, categoriesOfSearches, recommended } from "../products/product-suggestions";
 import { ActivityKind } from "../../generated/prisma/client";
 import {
 	clearHistory,
@@ -98,8 +98,8 @@ export const getBasedOnSearchForUser = async (req: Request, res: Response) => {
 
 /**
  * GET /api/user/activity/recommended: top rated in the shopper's categories (from views, browsed
- * categories, wishlist and past orders), leaving out the cart and anything bought. With none of
- * those it is "Popular picks" (personalised: false).
+ * categories, searches, wishlist and past orders), leaving out the cart and anything bought.
+ * With none of those it is "Popular picks" (personalised: false).
  */
 export const getRecommendedForUser = async (req: Request, res: Response) => {
 	const userId = userIdOf(req);
@@ -120,6 +120,7 @@ export const getRecommendedForUser = async (req: Request, res: Response) => {
 			...new Set([
 				...history.categoryIds,
 				...(await categoriesOfProducts([...history.viewedIds, ...wishlist.map((row) => row.productId), ...boughtIds])),
+				...(await categoriesOfSearches(history.searchTerms)),
 			]),
 		];
 		const result = await recommended({ categoryIds, exclude: [...new Set([...boughtIds, ...cart.map((row) => row.productId)])] });

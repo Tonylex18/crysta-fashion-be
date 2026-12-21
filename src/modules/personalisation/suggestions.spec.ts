@@ -71,7 +71,7 @@ const stored = async (userId: string, kind: "SEARCH" | "CATEGORY") =>
 // Fixtures
 let shoes: string, bags: string, hiddenCat: string;
 let byName: string, byTag: string, inShoesTop: string, inShoesLow: string, inBags: string;
-let hiddenProduct: string, soldOut: string, inHiddenCat: string, viewedMatch: string;
+let hiddenProduct: string, soldOut: string, inHiddenCat: string, viewedMatch: string, bagMatch: string;
 
 beforeAll(async () => {
 	shoes = await category("shoes");
@@ -86,6 +86,7 @@ beforeAll(async () => {
 	inShoesTop = await product("shoes-top", { categoryId: shoes, rating: 5 });
 	inShoesLow = await product("shoes-low", { categoryId: shoes, rating: 2 });
 	inBags = await product("bags", { categoryId: bags, rating: 4 });
+	bagMatch = await product("bag-match", { name: `Sugg ${WORD}bagword clutch`, categoryId: bags, rating: 1 });
 });
 
 afterAll(async () => {
@@ -215,6 +216,22 @@ describe("Recommended for you", () => {
 		const found = idsOf(res);
 		expect(found.slice(0, 2)).toEqual([inShoesTop, inShoesLow]);
 		for (const left of [inBags, hiddenProduct, soldOut]) expect(found).not.toContain(left);
+	});
+
+	it("guest who has only searched: top rated in the matching products' categories", async () => {
+		const res = await request(app).post("/api/products/recommended").send({ terms: [`${WORD}bagword`] });
+		expect(res.status).toBe(200);
+		expect(res.body.personalised).toBe(true);
+		expect(idsOf(res).slice(0, 2)).toEqual([inBags, bagMatch]);
+		expect((await request(app).post("/api/products/recommended").send({ terms: ["a", "b", "c", "d", "e", "f"] })).status).toBe(400);
+	});
+
+	it("signed in, only searches so far: recommended from the searches, not Popular picks", async () => {
+		const s = await shopper();
+		await s.post("/api/user/activity/searches", { term: `${WORD}bagword` });
+		const res = await s.get("/api/user/activity/recommended");
+		expect(res.body.personalised).toBe(true);
+		expect(idsOf(res).slice(0, 2)).toEqual([inBags, bagMatch]);
 	});
 
 	it("signed in: uses wishlist and orders, leaves out the cart and anything bought", async () => {

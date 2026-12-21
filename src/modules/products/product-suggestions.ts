@@ -51,6 +51,11 @@ const priced = async (rows: Row[]) => {
 	return rows.map((row) => mapProduct(row, flashSale));
 };
 
+/** A product whose name contains the term, or that has it as a tag. */
+const matchesTerm = (term: string): Prisma.ProductWhereInput => ({
+	OR: [{ name: { contains: term, mode: "insensitive" } }, { tags: { has: term } }],
+});
+
 /**
  * "Based on your search": products matching the newest search terms (name or tag), then
  * products from recently browsed categories. Already viewed products are left out. Empty when
@@ -59,10 +64,7 @@ const priced = async (rows: Row[]) => {
 export const basedOnSearch = async (input: { terms: string[]; categoryIds: string[]; exclude: string[] }) => {
 	const terms = input.terms.slice(0, MAX_SUGGESTION_TERMS);
 	type Step = { where: Prisma.ProductWhereInput; orderBy: Prisma.ProductOrderByWithRelationInput[] };
-	const steps: Step[] = terms.map((term) => ({
-		where: { OR: [{ name: { contains: term, mode: "insensitive" as const } }, { tags: { has: term } }] },
-		orderBy: RANKED,
-	}));
+	const steps: Step[] = terms.map((term) => ({ where: matchesTerm(term), orderBy: RANKED }));
 	if (input.categoryIds.length > 0) steps.push({ where: inCategories(input.categoryIds), orderBy: RANKED });
 	if (steps.length === 0) return [];
 	return priced(await collect(steps, input.exclude, SUGGESTION_LIMIT));
@@ -87,6 +89,22 @@ export const recommended = async (input: { categoryIds: string[]; exclude: strin
 		SUGGESTION_LIMIT,
 	);
 	return { personalised: true, data: await priced(rows) };
+};
+
+/**
+ * Categories of the shop products matching the newest search terms (a few per term), so a
+ * shopper who has only searched still gets "Recommended for you".
+ */
+export const categoriesOfSearches = async (terms: string[]) => {
+	const newest = terms.slice(0, MAX_SUGGESTION_TERMS);
+	if (newest.length === 0) return [];
+	const rows = await prisma.product.findMany({
+		where: { AND: [SHOP_VISIBLE, { OR: newest.map(matchesTerm) }] },
+		orderBy: RANKED,
+		take: 4 * newest.length,
+		select: { categoryId: true },
+	});
+	return [...new Set(rows.map((row) => row.categoryId).filter((id): id is string => Boolean(id)))];
 };
 
 /** Category ids of the given products (in order, without repeats). */
