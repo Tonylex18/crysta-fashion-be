@@ -18,6 +18,7 @@ import contactRoutes from "../modules/contact/contact.routes";
 import newsletterRoutes from "../modules/newsletter/newsletter.routes";
 import { adminContentRoutes, publicContentRoutes } from "../modules/content/content.routes";
 import { adminInsightsRoutes, publicActivityRoutes } from "../modules/insights/activity-insights.routes";
+import { adminPickupStationRoutes } from "../modules/pickup/pickup.routes";
 
 const handleRoutes = (app: Application) => {
 	// health check
@@ -49,6 +50,7 @@ const handleRoutes = (app: Application) => {
 	// admin routes
 	app.use("/api/admin/content", adminContentRoutes)
 	app.use("/api/admin/insights", adminInsightsRoutes)
+	app.use("/api/admin/pickup-stations", adminPickupStationRoutes)
 	app.use("/api/admin", adminRoutes)
 
 	app.use(globalErrorHandler);
