@@ -4,7 +4,7 @@ import request from "supertest";
 import crypto from "crypto";
 
 import { app } from "../../app";
-import { adminSignIn } from "../../test-utils/admin-session";
+import { adminSignIn, confirmPassword, expirePasswordCheck } from "../../test-utils/admin-session";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
 import { signAccessToken } from "../../utils/auth-session";
@@ -24,7 +24,6 @@ const pageSlug = `test-page-${stamp}`;
 const fakeImage = `https://res.cloudinary.com/${ENV.CLOUDINARY_CLOUD_NAME || "test-cloud"}/image/upload/v1/crysta/content/${crypto.randomUUID()}.jpg`;
 
 let adminToken = "";
-let reauthToken = "";
 let adminId = "";
 let customerToken = "";
 
@@ -46,7 +45,6 @@ beforeAll(async () => {
 
 	const login = await adminSignIn(app, adminEmail, PASSWORD);
 	adminToken = login.body.accessToken;
-	reauthToken = login.body.reauthToken;
 
 	savedSettings = await prisma.siteSetting.findMany({ where: { key: { in: TOUCHED_SETTINGS } } });
 	savedSection = await prisma.homeSection.findUnique({ where: { type: "BANNER" } });
@@ -98,15 +96,17 @@ describe("content manager: who can change content", () => {
 		expect((await asAdmin(request(app).get("/api/admin/content/faqs"))).status).toBe(200);
 	});
 
-	it("needs a password confirmation (re-auth grant) to delete", async () => {
+	it("needs a recent password confirmation to delete", async () => {
 		const created = await createFaq(`Delete me ${stamp}?`, "<p>Soon gone.</p>");
 		const id = created.body.data.id;
 
+		await expirePasswordCheck(adminToken);
 		const withoutGrant = await asAdmin(request(app).delete(`/api/admin/content/faqs/${id}`));
 		expect(withoutGrant.status).toBe(403);
 		expect(withoutGrant.body.code).toBe("REAUTH_REQUIRED");
 
-		const withGrant = await asAdmin(request(app).delete(`/api/admin/content/faqs/${id}`)).set("X-Reauth-Token", reauthToken);
+		expect((await confirmPassword(app, adminToken, PASSWORD)).status).toBe(200);
+		const withGrant = await asAdmin(request(app).delete(`/api/admin/content/faqs/${id}`));
 		expect(withGrant.status).toBe(200);
 		expect(await prisma.faqItem.findUnique({ where: { id } })).toBeNull();
 	});
@@ -242,7 +242,6 @@ describe("content manager: drafts, publishing and preview", () => {
 		// Later tests need a live session again.
 		const again = await adminSignIn(app, adminEmail, PASSWORD);
 		adminToken = again.body.accessToken;
-		reauthToken = again.body.reauthToken;
 	});
 
 	it("returns 404 for a page until it is published, and again after unpublishing", async () => {

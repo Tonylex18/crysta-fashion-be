@@ -10,6 +10,7 @@ import { openSecret, sealSecret } from "../../utils/secret-box";
 import { revokeSessions } from "../../utils/auth-session";
 import { LOGIN_MAX_FAILURES } from "../../utils/login-guard";
 import { RECOVERY_CODE_COUNT, resetTotp } from "./admin-2fa.service";
+import { confirmPassword, expirePasswordCheck } from "../../test-utils/admin-session";
 
 const stamp = Date.now();
 const PASSWORD = "Twofa-password-123!";
@@ -99,7 +100,7 @@ describe("first sign-in: setting up two-step sign-in", () => {
 		const enabled = await post("/api/admin/auth/2fa/enable", { challengeToken, code: codeAt(setup.body.secret) });
 		expect(enabled.status).toBe(200);
 		expect(typeof enabled.body.accessToken).toBe("string");
-		expect(typeof enabled.body.reauthToken).toBe("string");
+		expect(new Date(enabled.body.reauthUntil).getTime()).toBeGreaterThan(Date.now()); // sign-in confirms the password
 		expect(enabled.body.recoveryCodes).toHaveLength(RECOVERY_CODE_COUNT);
 		expect(enabled.body.user.totpSecret).toBeUndefined();
 
@@ -193,13 +194,12 @@ describe("signed in: status and new recovery codes", () => {
 		const status = await request(app).get("/api/admin/2fa").set("Authorization", auth);
 		expect(status.body.data).toMatchObject({ enabled: true, recoveryCodesLeft: RECOVERY_CODE_COUNT });
 
-		const regenerate = (body: object, grant?: string) => {
-			const req = request(app).post("/api/admin/2fa/recovery-codes").set("Authorization", auth);
-			return (grant ? req.set("X-Reauth-Token", grant) : req).send(body);
-		};
-		expect((await regenerate({ code: codeAt(secret, 1) })).status).toBe(403); // no re-auth grant
-		expect((await regenerate({ code: "000000" }, enabled.body.reauthToken)).status).toBe(401);
-		const fresh = await regenerate({ code: codeAt(secret, 1) }, enabled.body.reauthToken);
+		const regenerate = (body: object) => request(app).post("/api/admin/2fa/recovery-codes").set("Authorization", auth).send(body);
+		await expirePasswordCheck(enabled.body.accessToken);
+		expect((await regenerate({ code: codeAt(secret, 1) })).status).toBe(403); // password check too old
+		expect((await confirmPassword(app, enabled.body.accessToken, PASSWORD)).status).toBe(200);
+		expect((await regenerate({ code: "000000" })).status).toBe(401);
+		const fresh = await regenerate({ code: codeAt(secret, 1) });
 		expect(fresh.status).toBe(200);
 		expect(fresh.body.recoveryCodes).toHaveLength(RECOVERY_CODE_COUNT);
 

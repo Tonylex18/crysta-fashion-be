@@ -7,8 +7,7 @@ import { Role } from "../../shared/enums/user-role.enum";
 import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderOtpEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
-import { issueSessionWithId, refreshSession, signOutSession } from "../../utils/auth-session";
-import { REAUTH_TTL_SECONDS, signReauthGrant } from "../../shared/middleware/require-reauth";
+import { issueSessionWithId, markPasswordConfirmed, passwordConfirmedUntil, refreshSession, signOutSession } from "../../utils/auth-session";
 import { clearFailedLogins, isLoginLocked, loginLockedBody, recordFailedLogin } from "../../utils/login-guard";
 import {
   CHALLENGE_TTL_SECONDS,
@@ -94,20 +93,18 @@ export const AdminLogin = async (req: Request, res: Response) => {
 };
 
 /**
- * Starts the admin's session after both steps. The password was checked within the last few
- * minutes (the challenge lasts 5), so the admin also gets the 5-minute re-auth grant
- * POST /auth/reauth would give. It is bound to this session and only ever returned here and by
- * /auth/reauth (never by /auth/refresh), so a stolen refresh cookie can't obtain one.
+ * Starts the admin's session after both steps. Signing in with the password and the two-step
+ * code counts as a password confirmation, so the session starts confirmed for 5 minutes
+ * (sensitive actions don't ask again); reauthUntil says until when.
  */
 const completeSignIn = async (res: Response, user: Parameters<typeof issueSessionWithId>[1] & Record<string, unknown>, extra: object = {}) => {
-  const { session, sessionId } = await issueSessionWithId(res, user, "admin");
+  const { session, sessionId } = await issueSessionWithId(res, user, "admin", { passwordConfirmed: true });
   return res.status(200).json({
     success: true,
     message: "Login successful",
     ...session,
     user: sanitizeUser(user),
-    reauthToken: signReauthGrant(user.id, sessionId),
-    reauthExpiresIn: REAUTH_TTL_SECONDS,
+    reauthUntil: await passwordConfirmedUntil(user.id, sessionId),
     ...extra,
   });
 };
@@ -402,8 +399,8 @@ export const refreshToken = refreshSession("admin");
 // POST /api/admin/auth/signout: ends this admin session (its refresh-token family)
 export const adminSignout = signOutSession("admin");
 
-// POST /api/admin/auth/reauth: confirms the admin's password and returns a short-lived
-// grant for sensitive actions, bound to this admin and this session.
+// POST /api/admin/auth/reauth: confirms the admin's password. This session then counts as
+// confirmed for 5 minutes (server time) for sensitive actions; reauthUntil says until when.
 export const adminReauth = async (req: Request, res: Response) => {
   try {
     const { password } = req.body ?? {};
@@ -430,12 +427,14 @@ export const adminReauth = async (req: Request, res: Response) => {
       return res.status(401).json({ success: false, message: "Incorrect password" });
     }
     await clearFailedLogins(user);
+    await markPasswordConfirmed(user.id, req.user.sid);
 
-    return res.status(200).json({
-      success: true,
-      reauthToken: signReauthGrant(user.id, req.user.sid),
-      expiresIn: REAUTH_TTL_SECONDS,
-    });
+    const reauthUntil = await passwordConfirmedUntil(user.id, req.user.sid);
+    if (!reauthUntil) {
+      // The session was signed out or revoked meanwhile.
+      return res.status(401).json({ success: false, message: "Please sign in again" });
+    }
+    return res.status(200).json({ success: true, reauthUntil });
   } catch (error: any) {
     console.error("Admin reauth error:", error?.message);
     return res.status(500).json({ success: false, message: "An error occurred confirming your password" });

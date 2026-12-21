@@ -82,8 +82,11 @@ const setRefreshCookie = (res: Response, audience: SessionAudience, token: strin
   });
 };
 
-/** Creates a refresh token in the given family (a new family = a new sign-in). */
-const createRefreshToken = async (userId: string, audience: SessionAudience, familyId: string) => {
+/**
+ * Creates a refresh token in the given family (a new family = a new sign-in). passwordConfirmedAt
+ * is the session's last password confirmation, carried over on rotation.
+ */
+const createRefreshToken = async (userId: string, audience: SessionAudience, familyId: string, passwordConfirmedAt: Date | null = null) => {
   const token = crypto.randomBytes(32).toString("base64url");
   await prisma.refreshToken.create({
     data: {
@@ -92,9 +95,41 @@ const createRefreshToken = async (userId: string, audience: SessionAudience, fam
       audience,
       tokenHash: hashToken(token),
       expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000),
+      passwordConfirmedAt,
     },
   });
   return token;
+};
+
+// --- Password re-check for sensitive admin actions ---------------------------------------
+// The time of the last password confirmation is kept on the session (its refresh-token family)
+// in the database, so it survives a page reload. Only the server sets it, to its own clock, when
+// the password is checked; refreshing, reloading or anything the client sends can't move it.
+
+export const REAUTH_WINDOW_SECONDS = 5 * 60;
+
+/** Records that the password was just confirmed in this session (every live token of it). */
+export const markPasswordConfirmed = (userId: string, sessionId: string) =>
+  prisma.refreshToken.updateMany({
+    where: { userId, familyId: sessionId, revokedAt: null },
+    data: { passwordConfirmedAt: new Date() },
+  });
+
+/**
+ * Until when this session counts as password-confirmed, or null if it doesn't (never confirmed,
+ * more than 5 minutes ago, or the session was signed out or revoked). Another session's
+ * confirmation never counts.
+ */
+export const passwordConfirmedUntil = async (userId: string, sessionId: string): Promise<Date | null> => {
+  const now = Date.now();
+  const { _max } = await prisma.refreshToken.aggregate({
+    where: { userId, familyId: sessionId, revokedAt: null, expiresAt: { gt: new Date(now) } },
+    _max: { passwordConfirmedAt: true },
+  });
+  const confirmedAt = _max.passwordConfirmedAt?.getTime();
+  if (confirmedAt === undefined) return null;
+  const until = Math.min(confirmedAt, now) + REAUTH_WINDOW_SECONDS * 1000;
+  return until > now ? new Date(until) : null;
 };
 
 /**
@@ -104,10 +139,18 @@ const createRefreshToken = async (userId: string, audience: SessionAudience, fam
 export const issueSession = async (res: Response, user: SessionUser, audience: SessionAudience) =>
   (await issueSessionWithId(res, user, audience)).session;
 
-/** issueSession, plus the new session id (the refresh-token family) for binding a re-auth grant. */
-export const issueSessionWithId = async (res: Response, user: SessionUser, audience: SessionAudience) => {
+/**
+ * issueSession, plus the new session id (the refresh-token family). With passwordConfirmed, the
+ * session starts password-confirmed (an admin sign-in with password and two-step code).
+ */
+export const issueSessionWithId = async (
+  res: Response,
+  user: SessionUser,
+  audience: SessionAudience,
+  { passwordConfirmed = false }: { passwordConfirmed?: boolean } = {},
+) => {
   const familyId = crypto.randomUUID();
-  const refreshToken = await createRefreshToken(user.id, audience, familyId);
+  const refreshToken = await createRefreshToken(user.id, audience, familyId, passwordConfirmed ? new Date() : null);
   setRefreshCookie(res, audience, refreshToken);
 
   // Housekeeping: drop this user's long-expired tokens.
@@ -235,7 +278,7 @@ export const refreshSession = (audience: SessionAudience) => async (req: Request
       return res.status(409).json({ success: false, code: REFRESH_RACE_CODE, message: "Session refreshed elsewhere. Retry." });
     }
 
-    const nextToken = await createRefreshToken(user.id, audience, record.familyId);
+    const nextToken = await createRefreshToken(user.id, audience, record.familyId, record.passwordConfirmedAt);
     setRefreshCookie(res, audience, nextToken);
 
     return res.status(200).json({

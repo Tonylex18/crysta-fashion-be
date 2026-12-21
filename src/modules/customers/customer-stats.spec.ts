@@ -3,14 +3,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 
 import { app } from "../../app";
-import { adminSignIn } from "../../test-utils/admin-session";
+import { adminSignIn, expirePasswordCheck } from "../../test-utils/admin-session";
 import { prisma } from "../../utils/prisma";
 import { hashPassword } from "../../utils/password.util";
 import { getCustomerOrderStats, getStoreOrderStats } from "./customer-stats";
 
 const stamp = Date.now();
 const PASSWORD = "Stats-password-123!";
-const ORIGIN = "http://localhost:5174";
 const userIds: string[] = [];
 const orderIds: string[] = [];
 
@@ -47,7 +46,9 @@ const createOrder = async (userId: string, spec: OrderSpec) => {
 	return order;
 };
 
-let admin: { accessToken: string; reauthToken: string };
+// admin: password confirmed (signed in just now); staleAdmin: a session whose check is older than 5 minutes.
+let admin: { accessToken: string };
+let staleAdmin: { accessToken: string };
 let buyer: { id: string };
 let newcomer: { id: string };
 let unpaidOnly: { id: string };
@@ -68,13 +69,11 @@ beforeAll(async () => {
 
 	const login = await adminSignIn(app, adminUser.email, PASSWORD);
 	expect(login.status).toBe(200);
-	const reauth = await request(app)
-		.post("/api/admin/auth/reauth")
-		.set("Origin", ORIGIN)
-		.set("Authorization", `Bearer ${login.body.accessToken}`)
-		.send({ password: PASSWORD });
-	expect(reauth.status).toBe(200);
-	admin = { accessToken: login.body.accessToken, reauthToken: reauth.body.reauthToken };
+	admin = { accessToken: login.body.accessToken };
+	const second = await adminSignIn(app, adminUser.email, PASSWORD);
+	expect(second.status).toBe(200);
+	await expirePasswordCheck(second.body.accessToken);
+	staleAdmin = { accessToken: second.body.accessToken };
 });
 
 afterAll(async () => {
@@ -87,10 +86,8 @@ afterAll(async () => {
 	await prisma.$disconnect();
 });
 
-const asAdmin = (path: string, withReauth = true) => {
-	const req = request(app).get(path).set("Authorization", `Bearer ${admin.accessToken}`);
-	return withReauth ? req.set("X-Reauth-Token", admin.reauthToken) : req;
-};
+const asAdmin = (path: string, withReauth = true) =>
+	request(app).get(path).set("Authorization", `Bearer ${(withReauth ? admin : staleAdmin).accessToken}`);
 
 const BUYER_STATS = {
 	orderCount: 2,

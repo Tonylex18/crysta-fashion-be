@@ -140,6 +140,10 @@ model RefreshToken {
   createdAt DateTime  @default(now())
   rotatedAt DateTime?
   revokedAt DateTime?
+  /// Admin sessions: when the password was last confirmed in this session (sign-in with both
+  /// steps, or POST /api/admin/auth/reauth). Set by the server only; carried to the next token
+  /// on rotation. Sensitive admin routes allow 5 minutes from this time.
+  passwordConfirmedAt DateTime?
 
   @@index([userId])
   @@index([familyId])
