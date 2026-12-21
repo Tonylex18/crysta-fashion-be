@@ -20,6 +20,10 @@ enum OrderStatus {
   SHIPPED
   DELIVERED
   CANCELLED
+  // Pickup at a park (logistics company): handed to the driver, arrived at the park, collected.
+  DISPATCHED
+  READY_FOR_PICKUP
+  COLLECTED
 }
 
 enum PaymentStatus {
@@ -91,6 +95,7 @@ model User {
   newsletterSubscription NewsletterSubscription?
   adminNotificationPreference AdminNotificationPreference?
   adminNotifications AdminNotification[]
+  notifications    CustomerNotification[]
   contactMessages   ContactMessage[]
   refreshTokens     RefreshToken[]
   verificationCodes VerificationCode[]
@@ -317,6 +322,7 @@ model Checkout {
 
   pricing            CheckoutPricing?
   shippingAddress    CheckoutAddress?
+  pickup             CheckoutPickup?
   items              CheckoutItem[]
 
   paystackReference         String?  @unique
@@ -382,11 +388,13 @@ model Order {
 
   items     OrderItem[]
   address   OrderAddress?
+  pickup    OrderPickup?
   totals    OrderTotals?
   payment   OrderPayment?
   payments  Payment[]
   refunds   Refund[]
   reviews   Review[]
+  notifications CustomerNotification[]
 
   @@index([userId])
 }
@@ -789,4 +797,106 @@ model ActivityDailyCount {
 
   @@id([day, kind, key])
   @@index([kind, day])
+}
+
+// --- Pickup at a park ------------------------------------------------------------------------
+// Delivery is to a pickup station: a park where a logistics company receives the parcel. The fee
+// is the state's ShippingRate. Stations are deactivated, never deleted, so past orders keep them.
+
+model PickupStation {
+  id             String   @id @default(uuid())
+  name           String
+  address        String
+  // Same spelling as ShippingRate.state and State.name.
+  state          String
+  city           String
+  latitude       Float
+  longitude      Float
+  // Google Places id from the admin's search, so the same park isn't added twice.
+  googlePlaceId  String?  @unique
+  logisticsName  String
+  logisticsPhone String
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  checkouts CheckoutPickup[]
+  orders    OrderPickup[]
+
+  @@index([state, isActive])
+}
+
+// The station chosen at checkout. The server re-checks it (active, in the chosen state) and
+// re-prices from the state's fee before payment.
+model CheckoutPickup {
+  id           String        @id @default(uuid())
+  checkout     Checkout      @relation(fields: [checkoutId], references: [id])
+  checkoutId   String        @unique
+  station      PickupStation @relation(fields: [stationId], references: [id])
+  stationId    String
+  contactName  String
+  contactPhone String
+
+  @@index([stationId])
+}
+
+// The order's pickup details, copied from the station when the order is placed (a later edit to
+// the station doesn't change past orders or labels), plus the dispatch details and step times.
+model OrderPickup {
+  id             String         @id @default(uuid())
+  order          Order          @relation(fields: [orderId], references: [id])
+  orderId        String         @unique
+  station        PickupStation? @relation(fields: [stationId], references: [id], onDelete: SetNull)
+  stationId      String?
+  stationName    String
+  stationAddress String
+  state          String
+  city           String
+  latitude       Float
+  longitude      Float
+  logisticsName  String
+  logisticsPhone String
+  contactName    String
+  contactPhone   String
+  driverName     String?
+  driverPhone    String?
+  waybillNumber  String?
+  dispatchedAt   DateTime?
+  readyAt        DateTime?
+  collectedAt    DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([stationId])
+}
+
+// "My area isn't listed": which states shoppers are waiting for. One row per state and email.
+model PickupAreaRequest {
+  id        String   @id @default(uuid())
+  state     String
+  email     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([state, email])
+  @@index([state])
+}
+
+// In-app notices for shoppers (e.g. "Your order is on its way", "Ready for pickup").
+model CustomerNotification {
+  id        String    @id @default(uuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  order     Order?    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   String?
+  type      String
+  title     String
+  message   String
+  link      String?
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@index([orderId])
 }

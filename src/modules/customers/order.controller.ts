@@ -310,6 +310,10 @@ const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, readonly OrderStatus[]> = {
 	[OrderStatus.SHIPPED]: [OrderStatus.DELIVERED],
 	[OrderStatus.DELIVERED]: [],
 	[OrderStatus.CANCELLED]: [],
+	// Pickup steps: not reachable from this form; set by the pickup dispatch flow (a later change).
+	[OrderStatus.DISPATCHED]: [],
+	[OrderStatus.READY_FOR_PICKUP]: [],
+	[OrderStatus.COLLECTED]: [],
 };
 
 const canTransitionOrder = (from: OrderStatus, to: OrderStatus) =>
