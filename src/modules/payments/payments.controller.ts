@@ -217,6 +217,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 					items: true,
 					pricing: true,
 					shippingAddress: true,
+					pickup: { include: { station: true } },
 				},
 			});
 
@@ -228,7 +229,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 				where: {
 					payment: { reference },
 				},
-				include: { items: true, address: true, totals: true, payment: true },
+				include: { items: true, address: true, pickup: true, totals: true, payment: true },
 			});
 
 			if (existingOrder) {
@@ -249,8 +250,11 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 
 			assertPaystackMatchesCheckout(paystackData, reference, checkout);
 
-			if (!checkout.shippingAddress) {
-				throw new FulfillmentError("Checkout missing shipping address");
+			// A pickup station, or (for home delivery) an address. Paid for, so the order is made
+			// even if the station was deactivated after payment: it keeps the details as chosen.
+			const pickup = checkout.pickup;
+			if (!pickup && !checkout.shippingAddress) {
+				throw new FulfillmentError("Checkout missing delivery details");
 			}
 
 			const paystackEmail =
@@ -317,15 +321,35 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 							quantity: item.quantity,
 						})),
 					},
-					address: {
-						create: {
-							state: checkout.shippingAddress.state,
-							city: checkout.shippingAddress.city,
-							street: checkout.shippingAddress.street,
-							landmark: checkout.shippingAddress.landmark ?? null,
-							phone: checkout.shippingAddress.phone,
-						},
-					},
+					...(pickup
+						? {
+								pickup: {
+									create: {
+										stationId: pickup.station.id,
+										stationName: pickup.station.name,
+										stationAddress: pickup.station.address,
+										state: pickup.station.state,
+										city: pickup.station.city,
+										latitude: pickup.station.latitude,
+										longitude: pickup.station.longitude,
+										logisticsName: pickup.station.logisticsName,
+										logisticsPhone: pickup.station.logisticsPhone,
+										contactName: pickup.contactName,
+										contactPhone: pickup.contactPhone,
+									},
+								},
+							}
+						: {
+								address: {
+									create: {
+										state: checkout.shippingAddress.state,
+										city: checkout.shippingAddress.city,
+										street: checkout.shippingAddress.street,
+										landmark: checkout.shippingAddress.landmark ?? null,
+										phone: checkout.shippingAddress.phone,
+									},
+								},
+							}),
 					totals: {
 						create: {
 							itemsSubtotalKobo: checkout.pricing.itemsSubtotalKobo,
@@ -344,7 +368,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 						},
 					},
 				},
-				include: { items: true, address: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
+				include: { items: true, address: true, pickup: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
 			});
 
 			await tx.payment.update({
@@ -381,7 +405,7 @@ const finalizeOrder = async (reference: string, paystackData: any) => {
 				logger.general.info(`txn.duplicate finalizeOrder ${reference}`);
 				return await prisma.order.findFirst({
 					where: { payment: { reference } },
-					include: { items: true, address: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
+					include: { items: true, address: true, pickup: true, totals: true, payment: true, user: { select: { id: true, name: true, email: true } } },
 				});
 			}
 			if (isRetryableError(error) && attempt < 3) {
@@ -552,7 +576,7 @@ export const verifyPayment = async (req: Request, res: Response) => {
 				userId,
 				payment: { reference },
 			},
-			include: { items: true, address: true, totals: true, payment: true },
+			include: { items: true, address: true, pickup: true, totals: true, payment: true },
 		});
 		if (existingOrder) {
 			return res.status(200).json({ status: "success", order: mapOrder(existingOrder) });
@@ -599,7 +623,7 @@ export const verifyPayment = async (req: Request, res: Response) => {
 				userId,
 				payment: { reference },
 			},
-			include: { items: true, address: true, totals: true, payment: true },
+			include: { items: true, address: true, pickup: true, totals: true, payment: true },
 		});
 
 		if (!order) {

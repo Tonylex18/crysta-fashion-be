@@ -47,7 +47,9 @@ const SHIPPING_KOBO = 250_000;
 const GRAND_TOTAL_KOBO = PRICE_KOBO * QUANTITY + SHIPPING_KOBO;
 
 const previousSecret = process.env.PAYSTACK_SECRET_KEY;
+const PASSWORD = "Webhook-password-123!";
 let userId: string;
+let stationId = "";
 let customerEmail: string;
 const productIds: string[] = [];
 const checkoutIds: string[] = [];
@@ -62,7 +64,7 @@ const createProduct = async (label: string) => {
 };
 
 // A checkout waiting for payment, as initialise-payment leaves it, and Paystack's verified charge for it.
-const createPaidCheckout = async (label: string) => {
+const createPaidCheckout = async (label: string, pickupStationId?: string) => {
 	const product = await createProduct(label);
 	const reference = `CHK_webhook_${label}_${stamp}`;
 	const checkout = await prisma.checkout.create({
@@ -77,7 +79,9 @@ const createPaidCheckout = async (label: string) => {
 			pricing: {
 				create: { itemsSubtotalKobo: PRICE_KOBO * QUANTITY, discountsTotalKobo: 0, shippingFeeKobo: SHIPPING_KOBO, taxKobo: 0, grandTotalKobo: GRAND_TOTAL_KOBO },
 			},
-			shippingAddress: { create: { state: "Lagos", city: "Ikeja", street: "1 Test Street", phone: "08000000000" } },
+			...(pickupStationId
+				? { pickup: { create: { stationId: pickupStationId, contactName: "Ada Obi", contactPhone: "+2348031234567" } } }
+				: { shippingAddress: { create: { state: "Lagos", city: "Ikeja", street: "1 Test Street", phone: "08000000000" } } }),
 		},
 	});
 	checkoutIds.push(checkout.id);
@@ -122,7 +126,7 @@ const expectSingleOrder = async (reference: string, productId: string, checkoutI
 beforeAll(async () => {
 	process.env.PAYSTACK_SECRET_KEY = SECRET;
 	customerEmail = `webhook-customer-${stamp}@example.com`;
-	const hash = hashPassword("Webhook-password-123!");
+	const hash = hashPassword(PASSWORD);
 	const user = await prisma.user.create({
 		data: { email: customerEmail, name: "Webhook Test", password: hash, passwordHash: hash, isEmailVerified: true },
 	});
@@ -143,12 +147,15 @@ afterAll(async () => {
 	await prisma.orderPayment.deleteMany({ where: { orderId: { in: orderIds } } });
 	await prisma.orderTotals.deleteMany({ where: { orderId: { in: orderIds } } });
 	await prisma.orderAddress.deleteMany({ where: { orderId: { in: orderIds } } });
+	await prisma.orderPickup.deleteMany({ where: { orderId: { in: orderIds } } });
 	await prisma.orderItem.deleteMany({ where: { orderId: { in: orderIds } } });
 	await prisma.order.deleteMany({ where: { id: { in: orderIds } } });
 	await prisma.checkoutItem.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
 	await prisma.checkoutPricing.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
 	await prisma.checkoutAddress.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
+	await prisma.checkoutPickup.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
 	await prisma.checkout.deleteMany({ where: { id: { in: checkoutIds } } });
+	if (stationId) await prisma.pickupStation.delete({ where: { id: stationId } });
 	await prisma.product.deleteMany({ where: { id: { in: productIds } } });
 	await prisma.refreshToken.deleteMany({ where: { userId } });
 	await prisma.newsletterSubscription.deleteMany({ where: { userId } });
@@ -205,6 +212,42 @@ describe("Paystack charge.success webhook", () => {
 		// A retry from Paystack is still a no-op.
 		expect((await sendWebhook(reference)).status).toBe(200);
 		expect(await ordersFor(reference)).toHaveLength(1);
+	});
+
+	it("copies the pickup station onto the order, unchanged by a later edit to the station", async () => {
+		const station = await prisma.pickupStation.create({
+			data: { name: `Webhook park ${stamp}`, address: "2 Park Road, Yaba", state: "LAGOS", city: "Yaba", latitude: 6.51, longitude: 3.37, logisticsName: "Park Logistics", logisticsPhone: "+2348032222222" },
+		});
+		stationId = station.id;
+		const { product, checkout, reference } = await createPaidCheckout("pickup", station.id);
+
+		expect((await sendWebhook(reference)).status).toBe(200);
+		const order = await expectSingleOrder(reference, product.id, checkout.id);
+		expect(await prisma.orderAddress.count({ where: { orderId: order.id } })).toBe(0);
+		const copied = {
+			stationId: station.id,
+			stationName: station.name,
+			stationAddress: "2 Park Road, Yaba",
+			state: "LAGOS",
+			city: "Yaba",
+			latitude: 6.51,
+			longitude: 3.37,
+			logisticsName: "Park Logistics",
+			logisticsPhone: "+2348032222222",
+			contactName: "Ada Obi",
+			contactPhone: "+2348031234567",
+		};
+		expect(await prisma.orderPickup.findUniqueOrThrow({ where: { orderId: order.id } })).toMatchObject(copied);
+
+		await prisma.pickupStation.update({ where: { id: station.id }, data: { name: "Renamed park", address: "Elsewhere", isActive: false } });
+		expect(await prisma.orderPickup.findUniqueOrThrow({ where: { orderId: order.id } })).toMatchObject(copied);
+
+		// The customer's order shows it.
+		const login = await request(app).post("/api/user/login").send({ email: customerEmail, password: PASSWORD });
+		const shown = await request(app).get(`/api/orders/${order.id}`).set("Authorization", `Bearer ${login.body.accessToken}`);
+		expect(shown.status).toBe(200);
+		expect(shown.body.pickup).toMatchObject({ station_name: station.name, station_address: "2 Park Road, Yaba", contact_phone: "+2348031234567" });
+		expect(shown.body.address).toBeNull();
 	});
 
 	it("ignores a webhook with a bad signature", async () => {

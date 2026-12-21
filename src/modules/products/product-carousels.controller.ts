@@ -3,7 +3,10 @@ import { prisma } from "../../utils/prisma";
 import logger from "../../utils/logging";
 import { getCurrentFlashSale, mapFlashSale } from "../flash-sales/flash-sale.service";
 import { mapProduct } from "./product.controller";
-import { MAX_CAROUSEL_IDS, parseIdList, SHOP_VISIBLE } from "./product-visibility";
+import { MAX_CAROUSEL_IDS, parseIdList, SHOP_VISIBLE, UUID } from "./product-visibility";
+import { basedOnSearch, categoriesOfProducts, categoriesOfSearches, MAX_SUGGESTION_TERMS, recommended } from "./product-suggestions";
+import { cleanSearchTerm } from "../personalisation/personalisation.service";
+import { logSafeFailure } from "../personalisation/safe-log";
 
 // Carousel endpoints. Prices come from mapProduct, which uses the same getProductPricing and
 // current flash sale as checkout, so a carousel price always matches what the cart charges.
@@ -70,6 +73,67 @@ export const getFlashSalePicks = async (req: Request, res: Response) => {
 		});
 	} catch (error: any) {
 		logger.errors.error(`Carousel flash-sale picks failed: ${error?.message}`);
+		return res.status(500).json({ success: false, message: FAILED });
+	}
+};
+
+// ---- Guest suggestions ------------------------------------------------------------------
+// Guests keep their history in the browser and send it here. These are POST so search terms
+// travel in the body, never in a URL that a proxy might log. Nothing sent is stored.
+
+/** An optional list of product or category ids: at most 20, well-formed only. Null if invalid. */
+const idArray = (raw: unknown): string[] | null => {
+	if (raw === undefined) return [];
+	if (!Array.isArray(raw) || raw.length > MAX_CAROUSEL_IDS) return null;
+	return [...new Set(raw.filter((id): id is string => typeof id === "string").map((id) => id.trim().toLowerCase()).filter((id) => UUID.test(id)))];
+};
+
+const tooMany = (res: Response) =>
+	res.status(400).json({ success: false, message: `Send at most ${MAX_SUGGESTION_TERMS} search terms and ${MAX_CAROUSEL_IDS} ids of each kind.` });
+
+/**
+ * Optional search terms: at most MAX_SUGGESTION_TERMS, cleaned the same way as stored ones (ones
+ * that might be personal are dropped). Null if invalid.
+ */
+const termArray = (raw: unknown): string[] | null => {
+	if (raw === undefined) return [];
+	if (!Array.isArray(raw) || raw.length > MAX_SUGGESTION_TERMS) return null;
+	return [...new Set(raw.map(cleanSearchTerm).filter((term): term is string => Boolean(term)))];
+};
+
+/** POST /api/products/suggestions { terms?, categories?, exclude? }: "Based on your search" for a guest. */
+export const getSuggestions = async (req: Request, res: Response) => {
+	const terms = termArray(req.body?.terms);
+	const categoryIds = idArray(req.body?.categories);
+	const exclude = idArray(req.body?.exclude);
+	if (!terms || !categoryIds || !exclude) return tooMany(res);
+	try {
+		return res.status(200).json({ success: true, data: await basedOnSearch({ terms, categoryIds, exclude }) });
+	} catch (error) {
+		logSafeFailure("Carousel suggestions", error);
+		return res.status(500).json({ success: false, message: FAILED });
+	}
+};
+
+/**
+ * POST /api/products/recommended { viewed?, categories?, terms?, exclude? }: "Recommended for
+ * you" for a guest, from browsed categories and the categories of viewed products and of
+ * products matching recent searches. Sent nothing (no history yet), it returns "Popular picks"
+ * with personalised: false.
+ */
+export const getRecommended = async (req: Request, res: Response) => {
+	const viewed = idArray(req.body?.viewed);
+	const categories = idArray(req.body?.categories);
+	const terms = termArray(req.body?.terms);
+	const exclude = idArray(req.body?.exclude);
+	if (!viewed || !categories || !terms || !exclude) return tooMany(res);
+	try {
+		const categoryIds = [
+			...new Set([...categories, ...(await categoriesOfProducts(viewed)), ...(await categoriesOfSearches(terms))]),
+		];
+		return res.status(200).json({ success: true, ...(await recommended({ categoryIds, exclude })) });
+	} catch (error) {
+		logSafeFailure("Carousel recommended", error);
 		return res.status(500).json({ success: false, message: FAILED });
 	}
 };

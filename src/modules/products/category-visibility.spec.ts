@@ -81,7 +81,11 @@ const shopper = async () => {
 	return { post: (path: string, body: object = {}) => request(app).post(path).set("Authorization", auth).send(body) };
 };
 
+const previousHomeDelivery = process.env.HOME_DELIVERY_ENABLED;
+
 beforeAll(async () => {
+	// The checkout case prices by address, which is behind the home-delivery switch.
+	process.env.HOME_DELIVERY_ENABLED = "true";
 	const visibleParent = await category("parent");
 	visibleSub = await category("sub", { parentId: visibleParent.id });
 	hiddenTop = await category("hidden", { isActive: false });
@@ -120,6 +124,8 @@ afterAll(async () => {
 	await prisma.category.deleteMany({ where: { id: { in: ids.categories } } });
 	await prisma.city.deleteMany({ where: { stateId: { in: ids.states } } });
 	await prisma.state.deleteMany({ where: { id: { in: ids.states } } });
+	if (previousHomeDelivery === undefined) delete process.env.HOME_DELIVERY_ENABLED;
+	else process.env.HOME_DELIVERY_ENABLED = previousHomeDelivery;
 	await prisma.$disconnect();
 });
 

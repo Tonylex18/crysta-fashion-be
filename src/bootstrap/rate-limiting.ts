@@ -215,6 +215,27 @@ const phoneVerifyLimiter = rateLimit({
 	message: message("Too many verification attempts for this number, please try again later."),
 });
 
+// Personalisation writes (record a view, search or category, merge), per signed-in shopper. A
+// shopper browsing quickly records a view per product page, so this is generous.
+export const activityLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(300, 3000),
+	keyGenerator: (req: Request) => `activity:${req.user?.id ?? "anonymous"}`,
+	store: sharedStore("activity-user"),
+	message: message("Too many requests, please try again later."),
+});
+
+// Guests' activity events (store-wide totals only), per IP. The IP is used for the limit only and
+// never stored with the totals.
+export const activityEventLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(300, 3000),
+	store: sharedStore("activity-ip"),
+	message: message("Too many requests, please try again later."),
+});
+
 /** The sign-in limiter (per IP, failed attempts only), for other routes that check a password. */
 export const passwordCheckLimiter = authLimiter;
 
@@ -234,6 +255,8 @@ const handleRateLimiting = (app: Application) => {
 		"/api/admin/admin-signup",
 		"/api/admin/auth/refresh",
 		"/api/admin/auth/reauth",
+		"/api/admin/auth/2fa",
+		"/api/admin/2fa",
 	]) {
 		app.use(path, authLimiter);
 	}

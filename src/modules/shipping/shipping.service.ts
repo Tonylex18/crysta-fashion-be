@@ -127,6 +127,19 @@ export const getShippingFeeByState = async (state: string) => {
   return Math.round(finalFee);
 };
 
+/**
+ * Pickup delivery fee for a state: its active rate plus the buffer, never below the minimum.
+ * Unlike getShippingFeeByState there is no default fee: a state without an active rate has no
+ * pickup delivery, so this returns null.
+ */
+export const getPickupFeeByState = async (state: string): Promise<number | null> => {
+  const settings = await getValidatedSettings();
+  const rate = await prisma.shippingRate.findUnique({ where: { state: normalizeState(state) } });
+  if (!rate || !rate.isActive) return null;
+  const finalFee = rate.baseFeeKobo * (1 + settings.bufferPercentage / 100);
+  return Math.round(Math.max(finalFee, settings.minimumFeeKobo));
+};
+
 export const getDefaultShippingFee = async () => {
   const settings = await getValidatedSettings();
   const base = settings.defaultFeeKobo;

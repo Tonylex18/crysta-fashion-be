@@ -4,6 +4,9 @@ import { paystackService } from "../payments/paystack.service";
 import { ShippingConfigError, getDefaultShippingFee, getShippingFeeByState } from "../shipping/shipping.service";
 import { getCurrentFlashSale, getProductPricing } from "../flash-sales/flash-sale.service";
 import { isShopperVisible, SHOPPER_VISIBLE, WITH_CATEGORY_AND_PARENT } from "../products/product-visibility";
+import { homeDeliveryEnabled } from "../../config/features";
+import { logSafeFailure } from "../personalisation/safe-log";
+import { parsePickupChoice, PickupChoiceError, resolvePickupStation } from "../pickup/pickup-checkout.service";
 
 const CHECKOUT_EXPIRY_MINUTES = 30;
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -29,6 +32,11 @@ type CheckoutItemSnapshot = {
 };
 
 const toApiStatus = (status: string) => status.toLowerCase();
+
+/** A cart problem the shopper can fix (empty cart, hidden product, low stock); safe to show. */
+class CheckoutCartError extends Error {}
+
+const CHOOSE_STATION = "Choose a pickup station.";
 
 // Flash-sale discounts are applied once, in each line's price_kobo, so items_subtotal_kobo is
 // already what the customer pays for the items. discounts_total_kobo only records the savings
@@ -58,7 +66,7 @@ const buildCartSnapshot = async (userId: string) => {
 	});
 
 	if (!cart || cart.items.length === 0) {
-		throw new Error("Cart is empty");
+		throw new CheckoutCartError("Cart is empty");
 	}
 
 	const snapshot: CheckoutItemSnapshot[] = [];
@@ -68,20 +76,20 @@ const buildCartSnapshot = async (userId: string) => {
 	for (const item of cart.items) {
 		const product = item.product;
 		if (!product) {
-			throw new Error("Product no longer exist!");
+			throw new CheckoutCartError("Product no longer exist!");
 		}
 		if (!isShopperVisible(product)) {
-			throw new Error(`${product.name} is no longer available. Remove it from your cart to continue.`);
+			throw new CheckoutCartError(`${product.name} is no longer available. Remove it from your cart to continue.`);
 		}
 		if (product.stock < item.quantity) {
-			throw new Error(`Insufficient stock for ${product.name}`);
+			throw new CheckoutCartError(`Insufficient stock for ${product.name}`);
 		}
 
 		const pricing = getProductPricing(product, flashSale);
 		const priceKobo = pricing.displayPriceKobo;
 
 		if (!Number.isFinite(priceKobo)) {
-			throw new Error(`Invalid price for ${product.name}`);
+			throw new CheckoutCartError(`Invalid price for ${product.name}`);
 		}
 
 		discountsTotalKobo += Math.max(0, pricing.basePriceKobo - priceKobo) * item.quantity;
@@ -272,6 +280,11 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 			return res.status(401).json({ message: "Unauthorized" });
 		}
 
+		// Pickup-only for now: the address code below stays for when home delivery returns.
+		if (!homeDeliveryEnabled()) {
+			return res.status(400).json({ message: "Home delivery isn't available. Please choose a pickup station." });
+		}
+
 		const { id } = req.params;
 		if (!uuidRegex.test(id)) {
 			return res.status(400).json({ message: "Invalid checkout id" });
@@ -307,7 +320,7 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 
 		const checkout = await prisma.checkout.findFirst({
 			where: { id, userId },
-			include: { pricing: true, shippingAddress: true },
+			include: { pricing: true, shippingAddress: true, pickup: true },
 		});
 		if (!checkout) {
 			return res.status(404).json({ message: "Checkout not found" });
@@ -378,6 +391,8 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 						update: { state, city, street, landmark, phone },
 					},
 				},
+				// One delivery method per checkout: an address replaces a chosen station.
+				...(checkout.pickup ? { pickup: { delete: true } } : {}),
 			},
 			include: { pricing: true },
 		});
@@ -410,6 +425,125 @@ export const setCheckoutAddress = async (req: Request, res: Response) => {
 	}
 };
 
+/**
+ * POST /api/checkout/:id/pickup { station_id, contact_name, contact_phone, state? }
+ * Chooses the pickup station and who collects. The delivery fee is the station's state rate,
+ * worked out here: any fee or total in the request is ignored. Unknown, inactive or unpriced
+ * stations, and a station outside the chosen state, are refused and leave the checkout as it was.
+ */
+export const setCheckoutPickup = async (req: Request, res: Response) => {
+	try {
+		const userId = req.user?.id;
+		if (!userId) {
+			return res.status(401).json({ message: "Unauthorized" });
+		}
+
+		const { id } = req.params;
+		if (!uuidRegex.test(id)) {
+			return res.status(400).json({ message: "Invalid checkout id" });
+		}
+
+		const choice = parsePickupChoice(req.body);
+
+		const checkout = await prisma.checkout.findFirst({
+			where: { id, userId },
+			include: { shippingAddress: true },
+		});
+		if (!checkout) {
+			return res.status(404).json({ message: "Checkout not found" });
+		}
+
+		if (isCheckoutExpired(checkout)) {
+			await prisma.checkout.update({
+				where: { id: checkout.id },
+				data: { status: "EXPIRED" },
+			});
+			return res.status(400).json({ message: "Checkout expired" });
+		}
+
+		const { station, feeKobo } = await resolvePickupStation(choice.stationId, choice.state);
+		const { cart, snapshot, pricing } = await buildCartSnapshot(userId);
+
+		const pricingSnapshot: PricingSnapshot = {
+			...pricing,
+			shipping_fee_kobo: feeKobo,
+			grand_total_kobo: computeGrandTotalKobo({ ...pricing, shipping_fee_kobo: feeKobo }),
+		};
+		const pricingData = {
+			itemsSubtotalKobo: pricingSnapshot.items_subtotal_kobo,
+			discountsTotalKobo: pricingSnapshot.discounts_total_kobo,
+			shippingFeeKobo: pricingSnapshot.shipping_fee_kobo,
+			taxKobo: pricingSnapshot.tax_kobo,
+			grandTotalKobo: pricingSnapshot.grand_total_kobo,
+		};
+		const pickupData = { stationId: station.id, contactName: choice.contactName, contactPhone: choice.contactPhone };
+
+		const updatedCheckout = await prisma.checkout.update({
+			where: { id: checkout.id },
+			data: {
+				cartUpdatedAt: cart.updatedAt,
+				snapshotVersion: checkout.snapshotVersion + 1,
+				status: "AWAITING_PAYMENT",
+				paystackReference: null,
+				paystackAuthorizationUrl: null,
+				paystackAccessCode: null,
+				paystackInitSnapshotVersion: null,
+				items: {
+					deleteMany: {},
+					create: snapshot.map((item) => ({
+						productId: item.product_id,
+						name: item.name,
+						priceKobo: item.price_kobo,
+						weightGrams: item.weight_grams,
+						isFragile: item.is_fragile,
+						isOversize: item.is_oversize,
+						selectedSize: item.selected_size,
+						selectedColor: item.selected_color,
+						quantity: item.quantity,
+					})),
+				},
+				pricing: { upsert: { create: pricingData, update: pricingData } },
+				pickup: { upsert: { create: pickupData, update: pickupData } },
+				// One delivery method per checkout: a station replaces an earlier address.
+				...(checkout.shippingAddress ? { shippingAddress: { delete: true } } : {}),
+			},
+		});
+
+		return res.status(200).json({
+			checkout: {
+				id: updatedCheckout.id,
+				status: toApiStatus(updatedCheckout.status),
+				pricing_snapshot: pricingSnapshot,
+				snapshot_version: updatedCheckout.snapshotVersion,
+				pickup: {
+					station_id: station.id,
+					station_name: station.name,
+					station_address: station.address,
+					state: station.state,
+					city: station.city,
+					latitude: station.latitude,
+					longitude: station.longitude,
+					logistics_name: station.logisticsName,
+					contact_name: choice.contactName,
+					contact_phone: choice.contactPhone,
+				},
+			},
+		});
+	} catch (error) {
+		if (error instanceof PickupChoiceError) {
+			return res.status(error.status).json({ message: error.message, ...(error.fields ? { fields: error.fields } : {}) });
+		}
+		if (error instanceof CheckoutCartError) {
+			return res.status(400).json({ message: error.message });
+		}
+		if (error instanceof ShippingConfigError) {
+			return res.status(400).json({ message: "Pickup delivery isn't available right now." });
+		}
+		logSafeFailure("Checkout pickup", error);
+		return res.status(500).json({ message: "We couldn't save your pickup station right now." });
+	}
+};
+
 export const selectShippingOption = async (req: Request, res: Response) => {
 	try {
 		const userId = req.user?.id;
@@ -424,7 +558,7 @@ export const selectShippingOption = async (req: Request, res: Response) => {
 
 		const checkout = await prisma.checkout.findFirst({
 			where: { id, userId },
-			include: { pricing: true, shippingAddress: true },
+			include: { pricing: true, shippingAddress: true, pickup: true },
 		});
 		if (!checkout) {
 			return res.status(404).json({ message: "Checkout not found" });
@@ -438,8 +572,13 @@ export const selectShippingOption = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Checkout expired" });
 		}
 
-		if (!checkout.shippingAddress) {
-			return res.status(400).json({ message: "Shipping address is required" });
+		if (!checkout.pickup) {
+			if (!homeDeliveryEnabled()) {
+				return res.status(400).json({ message: CHOOSE_STATION });
+			}
+			if (!checkout.shippingAddress) {
+				return res.status(400).json({ message: "Shipping address is required" });
+			}
 		}
 
 		const cart = await prisma.cart.findUnique({ where: { userId } });
@@ -454,7 +593,10 @@ export const selectShippingOption = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Pricing snapshot missing" });
 		}
 
-		const shippingFee = await getShippingFeeByState(checkout.shippingAddress.state);
+		// Pickup: the station's state rate (the station must still be open). Otherwise the address state.
+		const shippingFee = checkout.pickup
+			? (await resolvePickupStation(checkout.pickup.stationId)).feeKobo
+			: await getShippingFeeByState(checkout.shippingAddress!.state);
 		const pricingSnapshot = {
 			...mapPricingSnapshot(checkout.pricing),
 			shipping_fee_kobo: shippingFee,
@@ -490,6 +632,9 @@ export const selectShippingOption = async (req: Request, res: Response) => {
 			},
 		});
 	} catch (error: any) {
+		if (error instanceof PickupChoiceError) {
+			return res.status(error.status).json({ message: error.message, ...(error.fields ? { fields: error.fields } : {}) });
+		}
 		if (error instanceof ShippingConfigError) {
 			return res.status(400).json({ error: "Shipping not configured" });
 		}
@@ -512,7 +657,7 @@ export const initializePayment = async (req: Request, res: Response) => {
 
 		const checkout = await prisma.checkout.findFirst({
 			where: { id, userId },
-			include: { pricing: true, shippingAddress: true },
+			include: { pricing: true, shippingAddress: true, pickup: true },
 		});
 		if (!checkout) {
 			return res.status(404).json({ message: "Checkout not found" });
@@ -526,8 +671,13 @@ export const initializePayment = async (req: Request, res: Response) => {
 			return res.status(400).json({ message: "Checkout expired" });
 		}
 
-		if (!checkout.shippingAddress) {
-			return res.status(400).json({ message: "Shipping address required" });
+		if (!checkout.pickup) {
+			if (!homeDeliveryEnabled()) {
+				return res.status(400).json({ message: CHOOSE_STATION });
+			}
+			if (!checkout.shippingAddress) {
+				return res.status(400).json({ message: "Shipping address required" });
+			}
 		}
 
 		if (checkout.status !== "AWAITING_PAYMENT") {
@@ -552,6 +702,15 @@ export const initializePayment = async (req: Request, res: Response) => {
 			return res.status(400).json({
 				message: `${hiddenItem.product.name} is no longer available. Remove it from your cart to continue.`,
 			});
+		}
+
+		// The station may have closed, or its state's fee changed, since it was chosen: never charge
+		// a stale fee. Checked before reusing an earlier Paystack link too.
+		if (checkout.pickup) {
+			const { feeKobo } = await resolvePickupStation(checkout.pickup.stationId);
+			if (!checkout.pricing || checkout.pricing.shippingFeeKobo !== feeKobo) {
+				return res.status(409).json({ message: "The delivery fee has changed. Please choose your pickup station again." });
+			}
 		}
 
 		if (
@@ -595,6 +754,9 @@ export const initializePayment = async (req: Request, res: Response) => {
 			reference: initResponse.reference,
 		});
 	} catch (error: any) {
+		if (error instanceof PickupChoiceError) {
+			return res.status(error.status).json({ message: error.message, ...(error.fields ? { fields: error.fields } : {}) });
+		}
 		return res.status(400).json({ message: error.message || "Failed to initialize payment" });
 	}
 };

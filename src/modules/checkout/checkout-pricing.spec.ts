@@ -41,6 +41,12 @@ const inactiveState = `Pricinginactive ${stamp}`;
 const unratedState = `Pricingunrated ${stamp}`;
 const CITY = "Testcity";
 
+// Pickup: a state of its own whose rate and station the tests close and re-price.
+const changingState = `PRICINGPICKUP ${stamp}`;
+const CHANGING_FEE_BASE = 300_000;
+const stations: Record<"open" | "closed" | "unpriced" | "changing", string> = { open: "", closed: "", unpriced: "", changing: "" };
+const pickupChoice = (stationId: string, extra: object = {}) => ({ station_id: stationId, contact_name: " Ada Obi ", contact_phone: "0803 123 4567", ...extra });
+
 // The fee rule (base + buffer %, never below the minimum), written out independently of the service.
 const feeFor = (base: number) => Math.max(SETTINGS.minimumFeeKobo, Math.round(base * (1 + SETTINGS.bufferPercentage / 100)));
 
@@ -85,7 +91,11 @@ const startWith = async (shopper: Shopper, productId: string, quantity: number) 
 	return started.body.checkout_id as string;
 };
 
+const previousHomeDelivery = process.env.HOME_DELIVERY_ENABLED;
+
 beforeAll(async () => {
+	// Most cases here price by address, which is behind the home-delivery switch.
+	process.env.HOME_DELIVERY_ENABLED = "true";
 	savedSettings = await prisma.shippingSettings.findFirst();
 	await prisma.shippingSettings.upsert({ where: { singleton: true }, create: { singleton: true, ...SETTINGS }, update: SETTINGS });
 
@@ -95,6 +105,18 @@ beforeAll(async () => {
 	}
 	await prisma.shippingRate.create({ data: { state: ratedState.toUpperCase(), baseFeeKobo: RATED_FEE_BASE } });
 	await prisma.shippingRate.create({ data: { state: inactiveState.toUpperCase(), baseFeeKobo: 9_000_000, isActive: false } });
+	await prisma.shippingRate.create({ data: { state: changingState, baseFeeKobo: CHANGING_FEE_BASE } });
+
+	const station = async (state: string, label: string, isActive = true) =>
+		(
+			await prisma.pickupStation.create({
+				data: { name: `Pricing park ${label}`, address: "1 Park Road", state, city: CITY, latitude: 6.5, longitude: 3.4, logisticsName: "Test Logistics", logisticsPhone: "+2348031111111", isActive },
+			})
+		).id;
+	stations.open = await station(ratedState.toUpperCase(), "open");
+	stations.closed = await station(ratedState.toUpperCase(), "closed", false);
+	stations.unpriced = await station(inactiveState.toUpperCase(), "unpriced");
+	stations.changing = await station(changingState, "changing");
 });
 
 afterAll(async () => {
@@ -103,7 +125,9 @@ afterAll(async () => {
 	await prisma.checkoutItem.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
 	await prisma.checkoutPricing.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
 	await prisma.checkoutAddress.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
+	await prisma.checkoutPickup.deleteMany({ where: { checkoutId: { in: checkoutIds } } });
 	await prisma.checkout.deleteMany({ where: { id: { in: checkoutIds } } });
+	await prisma.pickupStation.deleteMany({ where: { id: { in: Object.values(stations).filter(Boolean) } } });
 	const carts = await prisma.cart.findMany({ where: { userId: { in: userIds } }, select: { id: true } });
 	await prisma.cartItem.deleteMany({ where: { cartId: { in: carts.map((c) => c.id) } } });
 	await prisma.cart.deleteMany({ where: { userId: { in: userIds } } });
@@ -112,7 +136,7 @@ afterAll(async () => {
 	await prisma.newsletterSubscription.deleteMany({ where: { userId: { in: userIds } } });
 	await prisma.user.deleteMany({ where: { id: { in: userIds } } });
 	await prisma.product.deleteMany({ where: { id: { in: productIds } } });
-	await prisma.shippingRate.deleteMany({ where: { state: { in: [ratedState, inactiveState].map((s) => s.toUpperCase()) } } });
+	await prisma.shippingRate.deleteMany({ where: { state: { in: [ratedState, inactiveState, changingState].map((s) => s.toUpperCase()) } } });
 	await prisma.city.deleteMany({ where: { stateId: { in: stateIds } } });
 	await prisma.state.deleteMany({ where: { id: { in: stateIds } } });
 	if (savedSettings) {
@@ -121,6 +145,8 @@ afterAll(async () => {
 	} else {
 		await prisma.shippingSettings.deleteMany({ where: { singleton: true } });
 	}
+	if (previousHomeDelivery === undefined) delete process.env.HOME_DELIVERY_ENABLED;
+	else process.env.HOME_DELIVERY_ENABLED = previousHomeDelivery;
 	await prisma.$disconnect();
 });
 
@@ -310,5 +336,134 @@ describe("flash-sale totals", () => {
 		} finally {
 			activeSale = null;
 		}
+	});
+});
+
+describe("pickup stations", () => {
+	const chargesFor = (checkoutId: string) => charged.filter((c) => c.reference.includes(checkoutId)).map((c) => c.amount_kobo);
+
+	it("charges the station's state rate and stores the station with the contact's normalised phone", async () => {
+		const shopper = await createShopper();
+		const checkoutId = await startWith(shopper, (await createProduct("pickup")).id, 2);
+
+		const res = await shopper.post(`/api/checkout/${checkoutId}/pickup`, pickupChoice(stations.open, { state: ratedState }));
+		expect(res.status).toBe(200);
+		const pricing = res.body.checkout.pricing_snapshot;
+		expect(pricing.shipping_fee_kobo).toBe(feeFor(RATED_FEE_BASE));
+		expect(pricing.grand_total_kobo).toBe(PRICE_KOBO * 2 + feeFor(RATED_FEE_BASE));
+		expect(res.body.checkout.pickup).toMatchObject({ station_id: stations.open, contact_name: "Ada Obi", contact_phone: "+2348031234567" });
+		expect(res.body.checkout.pickup).not.toHaveProperty("logistics_phone");
+
+		const saved = await prisma.checkout.findUniqueOrThrow({ where: { id: checkoutId }, include: { pickup: true } });
+		expect(saved.status).toBe("AWAITING_PAYMENT");
+		expect(saved.pickup).toMatchObject({ stationId: stations.open, contactName: "Ada Obi", contactPhone: "+2348031234567" });
+
+		expect((await shopper.post(`/api/checkout/${checkoutId}/select-shipping`)).body.checkout.pricing_snapshot.shipping_fee_kobo).toBe(feeFor(RATED_FEE_BASE));
+		expect((await shopper.post(`/api/checkout/${checkoutId}/init-payment`)).status).toBe(200);
+		expect(chargesFor(checkoutId)).toEqual([pricing.grand_total_kobo]);
+	});
+
+	it("ignores a fee or total sent by the shopper", async () => {
+		const shopper = await createShopper();
+		const checkoutId = await startWith(shopper, (await createProduct("tamper")).id, 1);
+		const res = await shopper.post(
+			`/api/checkout/${checkoutId}/pickup`,
+			pickupChoice(stations.open, { shipping_fee_kobo: 0, fee_kobo: 0, grand_total_kobo: 100, pricing_snapshot: { shipping_fee_kobo: 0, grand_total_kobo: 100 } }),
+		);
+		expect(res.status).toBe(200);
+		expect(res.body.checkout.pricing_snapshot.shipping_fee_kobo).toBe(feeFor(RATED_FEE_BASE));
+		expect((await shopper.post(`/api/checkout/${checkoutId}/init-payment`)).status).toBe(200);
+		expect(chargesFor(checkoutId)).toEqual([PRICE_KOBO + feeFor(RATED_FEE_BASE)]);
+	});
+
+	it("refuses unknown, inactive and unpriced stations, one outside the chosen state, and bad contact details", async () => {
+		const shopper = await createShopper();
+		const checkoutId = await startWith(shopper, (await createProduct("refuse")).id, 1);
+		const refused: Array<[string, object]> = [
+			["unknown station", pickupChoice("00000000-0000-4000-8000-000000000000")],
+			["inactive station", pickupChoice(stations.closed)],
+			["station whose state rate is off", pickupChoice(stations.unpriced)],
+			["station outside the chosen state", pickupChoice(stations.open, { state: unratedState })],
+			["not a station id", pickupChoice("../../etc")],
+			["no contact name", pickupChoice(stations.open, { contact_name: "   " })],
+			["landline-style phone", pickupChoice(stations.open, { contact_phone: "012345678" })],
+			["no phone", pickupChoice(stations.open, { contact_phone: undefined })],
+		];
+		for (const [label, body] of refused) {
+			const res = await shopper.post(`/api/checkout/${checkoutId}/pickup`, body);
+			expect(res.status, label).toBe(400);
+			expect(JSON.stringify(res.body), label).not.toMatch(/prisma|stack|invalid input syntax/i);
+		}
+
+		const checkout = await prisma.checkout.findUniqueOrThrow({ where: { id: checkoutId }, include: { pickup: true } });
+		expect(checkout.status).toBe("AWAITING_ADDRESS");
+		expect(checkout.pickup).toBeNull();
+		expect((await shopper.post(`/api/checkout/${checkoutId}/init-payment`)).status).toBe(400);
+		expect(chargesFor(checkoutId)).toEqual([]);
+	});
+
+	it("won't take payment once the station closes or its state's fee changes", async () => {
+		const shopper = await createShopper();
+		const checkoutId = await startWith(shopper, (await createProduct("stale")).id, 1);
+		expect((await shopper.post(`/api/checkout/${checkoutId}/pickup`, pickupChoice(stations.changing))).status).toBe(200);
+
+		await prisma.pickupStation.update({ where: { id: stations.changing }, data: { isActive: false } });
+		try {
+			expect((await shopper.post(`/api/checkout/${checkoutId}/select-shipping`)).status).toBe(400);
+			expect((await shopper.post(`/api/checkout/${checkoutId}/init-payment`)).status).toBe(400);
+		} finally {
+			await prisma.pickupStation.update({ where: { id: stations.changing }, data: { isActive: true } });
+		}
+		expect(chargesFor(checkoutId)).toEqual([]);
+
+		// A first Paystack link is made, then the fee goes up: the old link isn't handed out again.
+		expect((await shopper.post(`/api/checkout/${checkoutId}/init-payment`)).status).toBe(200);
+		await prisma.shippingRate.update({ where: { state: changingState }, data: { baseFeeKobo: CHANGING_FEE_BASE * 2 } });
+		expect((await shopper.post(`/api/checkout/${checkoutId}/init-payment`)).status).toBe(409);
+
+		const again = await shopper.post(`/api/checkout/${checkoutId}/pickup`, pickupChoice(stations.changing));
+		expect(again.body.checkout.pricing_snapshot.shipping_fee_kobo).toBe(feeFor(CHANGING_FEE_BASE * 2));
+		expect((await shopper.post(`/api/checkout/${checkoutId}/init-payment`)).status).toBe(200);
+		expect(chargesFor(checkoutId)).toEqual([PRICE_KOBO + feeFor(CHANGING_FEE_BASE), PRICE_KOBO + feeFor(CHANGING_FEE_BASE * 2)]);
+	});
+
+	it("keeps one delivery method: a station replaces an earlier address", async () => {
+		const shopper = await createShopper();
+		const checkoutId = await startWith(shopper, (await createProduct("replace")).id, 1);
+		expect((await shopper.post(`/api/checkout/${checkoutId}/address`, address(unratedState))).status).toBe(200);
+		expect((await shopper.post(`/api/checkout/${checkoutId}/pickup`, pickupChoice(stations.open))).status).toBe(200);
+		const checkout = await prisma.checkout.findUniqueOrThrow({ where: { id: checkoutId }, include: { pickup: true, shippingAddress: true } });
+		expect(checkout.shippingAddress).toBeNull();
+		expect(checkout.pickup?.stationId).toBe(stations.open);
+	});
+
+	it("switches home delivery off unless HOME_DELIVERY_ENABLED is true", async () => {
+		const shopper = await createShopper();
+		const withAddress = await startWith(shopper, (await createProduct("home-off")).id, 1);
+		expect((await shopper.post(`/api/checkout/${withAddress}/address`, address(ratedState))).status).toBe(200);
+
+		delete process.env.HOME_DELIVERY_ENABLED;
+		try {
+			const res = await shopper.post(`/api/checkout/${withAddress}/address`, address(ratedState));
+			expect(res.status).toBe(400);
+			expect(res.body.message).toMatch(/pickup station/);
+			// A checkout priced by address while it was on can't be paid for now.
+			expect((await shopper.post(`/api/checkout/${withAddress}/select-shipping`)).status).toBe(400);
+			expect((await shopper.post(`/api/checkout/${withAddress}/init-payment`)).status).toBe(400);
+			expect(chargesFor(withAddress)).toEqual([]);
+		} finally {
+			process.env.HOME_DELIVERY_ENABLED = "true";
+		}
+	});
+
+	it("lists active stations by state with the state's fee, without the logistics phone", async () => {
+		const res = await request(app).get("/api/pickup-stations");
+		expect(res.status).toBe(200);
+		const states = res.body.data.states as Array<{ state: string; fee_kobo: number; stations: Array<Record<string, unknown>> }>;
+		const rated = states.find((s) => s.state === ratedState.toUpperCase());
+		expect(rated?.fee_kobo).toBe(feeFor(RATED_FEE_BASE));
+		expect(rated?.stations.map((s) => s.id)).toEqual([stations.open]);
+		expect(states.some((s) => s.state === inactiveState.toUpperCase())).toBe(false);
+		for (const state of states) for (const station of state.stations) expect(station).not.toHaveProperty("logistics_phone");
 	});
 });

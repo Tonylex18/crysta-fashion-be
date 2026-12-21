@@ -46,7 +46,7 @@ const handleCors = (app: Application) => {
 		// subject to CORS; browser requests from unlisted origins get no CORS headers.
 		origin: (origin, callback) => callback(null, !origin || allowedOrigins.includes(origin)),
 		methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-		allowedHeaders: ["Content-Type", "Authorization", "X-Reauth-Token", "X-Content-Preview"],
+		allowedHeaders: ["Content-Type", "Authorization", "X-Content-Preview"],
 	};
 
 	app.use(cors(corsOptions));

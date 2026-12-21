@@ -3,6 +3,8 @@ import sendEmail from "../../utils/sendMail/nodeMailer";
 import { renderEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
 import logger from "../../utils/logging";
+import { purgeExpiredShopperActivity } from "../personalisation/personalisation.service";
+import { purgeOldActivityCounts } from "../insights/activity-insights.service";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
@@ -18,6 +20,7 @@ const WEEKLY_REPORT_DAY = 1; // Monday
 const WEEKLY_REPORT_HOUR = 8; // 08:00 Lagos
 const SEND_WINDOW_MS = ONE_HOUR_MS;
 const SCHEDULER_TICK_MS = 5 * 60 * 1000;
+const ACTIVITY_PURGE_HOUR = 3; // personalisation history clean-up, 03:00 Lagos
 
 /** The most recent daily slot at `hour` (Lagos time) that is not in the future. */
 export const latestDailySlot = (now: Date, hour: number) => {
@@ -205,6 +208,102 @@ export const sendOrderStatusEmail = async (order: any, status: OrderStatus | str
   });
 
   await sendEmail(email, subject, text, html);
+};
+
+type PickupEmailOrder = {
+  id: string;
+  user?: { name?: string | null; email?: string | null } | null;
+  pickup?: {
+    stationName: string;
+    stationAddress: string;
+    city: string;
+    state: string;
+    logisticsName: string;
+    logisticsPhone: string;
+    contactName: string;
+    driverName?: string | null;
+    driverPhone?: string | null;
+    waybillNumber?: string | null;
+  } | null;
+};
+
+/** Pickup order left for the park: tells the customer who is driving it there. */
+export const sendPickupDispatchedEmail = async (order: PickupEmailOrder) => {
+  const email = order.user?.email;
+  const pickup = order.pickup;
+  if (!email || !pickup) return;
+  const number = order.id.slice(-8).toUpperCase();
+  const greeting = `Hello ${order.user?.name || "Customer"},`;
+  const driver = [pickup.driverName, pickup.driverPhone].filter(Boolean).join(", ");
+  const station = `${pickup.stationName}, ${pickup.city}`;
+
+  const text = [
+    greeting,
+    "",
+    `Your order ${number} has been dispatched to ${station}.`,
+    `Driver: ${driver}`,
+    ...(pickup.waybillNumber ? [`Waybill: ${pickup.waybillNumber}`] : []),
+    "",
+    "We'll email you again when it's ready to collect.",
+  ].join("\n");
+
+  const html = renderEmailTemplate({
+    preheader: `Order ${number} is on its way to ${station}.`,
+    eyebrow: "Order dispatched",
+    title: "Your order is on its way",
+    summary: `Your order has been dispatched to ${station}.`,
+    greeting,
+    metrics: [
+      { label: "Order", value: number },
+      { label: "Pickup station", value: station },
+      { label: "Driver", value: pickup.driverName || "-" },
+      { label: "Driver phone", value: pickup.driverPhone || "-" },
+      ...(pickup.waybillNumber ? [{ label: "Waybill", value: pickup.waybillNumber }] : []),
+    ],
+    paragraphs: ["We'll email you again when it's ready to collect."],
+    action: { label: "View your order", url: dashboardUrl },
+  });
+
+  await sendEmail(email, `Order ${number} is on its way`, text, html);
+};
+
+/** Pickup order has arrived at the park: where to collect it and who to ask for. */
+export const sendPickupReadyEmail = async (order: PickupEmailOrder) => {
+  const email = order.user?.email;
+  const pickup = order.pickup;
+  if (!email || !pickup) return;
+  const number = order.id.slice(-8).toUpperCase();
+  const greeting = `Hello ${order.user?.name || "Customer"},`;
+  const where = `${pickup.stationName}, ${pickup.stationAddress}, ${pickup.city}`;
+  const park = `${pickup.logisticsName}, ${pickup.logisticsPhone}`;
+
+  const text = [
+    greeting,
+    "",
+    `Your order ${number} is ready to collect at ${where}.`,
+    `Collected by: ${pickup.contactName}`,
+    `Park contact: ${park}`,
+    "",
+    "Please bring your order number.",
+  ].join("\n");
+
+  const html = renderEmailTemplate({
+    preheader: `Order ${number} is ready to collect at ${pickup.stationName}.`,
+    eyebrow: "Ready for pickup",
+    title: "Your order is ready for pickup",
+    summary: `Your order is ready to collect at ${pickup.stationName}.`,
+    greeting,
+    metrics: [
+      { label: "Order", value: number },
+      { label: "Pickup station", value: where },
+      { label: "Collected by", value: pickup.contactName },
+      { label: "Park contact", value: park },
+    ],
+    paragraphs: ["Please bring your order number."],
+    action: { label: "View your order", url: dashboardUrl },
+  });
+
+  await sendEmail(email, `Order ${number} is ready for pickup`, text, html);
 };
 
 export const sendPaymentStatusEmail = async (order: any, paymentStatus: PaymentStatus | string) => {
@@ -542,7 +641,15 @@ export const startAutomationJobs = () => {
     const now = new Date();
     const digestSlot = latestDailySlot(now, DIGEST_HOUR);
     const weeklySlot = latestWeeklySlot(now, WEEKLY_REPORT_DAY, WEEKLY_REPORT_HOUR);
+    const purgeSlot = latestDailySlot(now, ACTIVITY_PURGE_HOUR);
     try {
+      // Only deletes, so running it on several ticks of its hour (or on several instances) is harmless.
+      if (isWithinSendWindow(now, purgeSlot)) {
+        const removed = await purgeExpiredShopperActivity(now);
+        if (removed > 0) logger.general.info(`Removed ${removed} expired personalisation history rows`);
+        const oldCounts = await purgeOldActivityCounts(now);
+        if (oldCounts > 0) logger.general.info(`Removed ${oldCounts} expired activity total rows`);
+      }
       if (isWithinSendWindow(now, digestSlot)) await sendDailyNewsletterDigest(digestSlot);
       if (isWithinSendWindow(now, weeklySlot)) await sendWeeklyAdminReports(weeklySlot);
     } catch (error) {

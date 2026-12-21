@@ -20,6 +20,10 @@ enum OrderStatus {
   SHIPPED
   DELIVERED
   CANCELLED
+  // Pickup at a park (logistics company): handed to the driver, arrived at the park, collected.
+  DISPATCHED
+  READY_FOR_PICKUP
+  COLLECTED
 }
 
 enum PaymentStatus {
@@ -91,11 +95,41 @@ model User {
   newsletterSubscription NewsletterSubscription?
   adminNotificationPreference AdminNotificationPreference?
   adminNotifications AdminNotification[]
+  notifications    CustomerNotification[]
   contactMessages   ContactMessage[]
   refreshTokens     RefreshToken[]
   verificationCodes VerificationCode[]
+  shopperActivity   ShopperActivity[]
+  recoveryCodes     AdminRecoveryCode[]
+
+  /// Admin two-step sign-in (TOTP). Secrets are encrypted (AES-256-GCM, TOTP_ENCRYPTION_KEY).
+  /// totpSecret is the confirmed one; totpPendingSecret is set while the admin is enrolling.
+  totpSecret        String?
+  totpPendingSecret String?
+  /// When two-step sign-in was turned on. Null = not set up yet (the admin must set it up at sign-in).
+  totpEnabledAt     DateTime?
+  /// The last 30-second time step a code was accepted for, so a code can't be used twice.
+  totpLastStep      Int?
+
+  /// When the shopper allowed personalisation (recently viewed, suggestions). Null = not allowed.
+  personalisationConsentAt DateTime?
+  /// When the shopper last turned personalisation off. Null = never turned off (or turned on since).
+  personalisationWithdrawnAt DateTime?
 
   @@index([email])
+}
+
+/// One-time recovery codes for an admin who has lost their authenticator. Only an HMAC of each
+/// code is stored (CODE_HASH_SECRET). A used code is kept with usedAt set; a new set replaces all.
+model AdminRecoveryCode {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
 }
 
 // One row per issued refresh token. Only a SHA-256 hash of the token is stored.
@@ -111,6 +145,10 @@ model RefreshToken {
   createdAt DateTime  @default(now())
   rotatedAt DateTime?
   revokedAt DateTime?
+  /// Admin sessions: when the password was last confirmed in this session (sign-in with both
+  /// steps, or POST /api/admin/auth/reauth). Set by the server only; carried to the next token
+  /// on rotation. Sensitive admin routes allow 5 minutes from this time.
+  passwordConfirmedAt DateTime?
 
   @@index([userId])
   @@index([familyId])
@@ -183,6 +221,7 @@ model Category {
   updatedAt       DateTime  @updatedAt
 
   products        Product[]
+  shopperActivity ShopperActivity[]
 
   @@index([parentId])
   @@index([isActive])
@@ -224,6 +263,7 @@ model Product {
   checkoutItems CheckoutItem[]
   wishlistItems WishlistItem[]
   reviews     Review[]
+  shopperActivity ShopperActivity[]
 
   @@index([categoryId])
   @@index([featured, isActive])
@@ -282,6 +322,7 @@ model Checkout {
 
   pricing            CheckoutPricing?
   shippingAddress    CheckoutAddress?
+  pickup             CheckoutPickup?
   items              CheckoutItem[]
 
   paystackReference         String?  @unique
@@ -347,11 +388,13 @@ model Order {
 
   items     OrderItem[]
   address   OrderAddress?
+  pickup    OrderPickup?
   totals    OrderTotals?
   payment   OrderPayment?
   payments  Payment[]
   refunds   Refund[]
   reviews   Review[]
+  notifications CustomerNotification[]
 
   @@index([userId])
 }
@@ -633,6 +676,8 @@ enum HomeSectionType {
   BANNER
   COLLECTIONS
   BRAND_STORY
+  BASED_ON_SEARCH
+  RECOMMENDED
 }
 
 /// Storefront settings, one row per group (store, contact, footer, ...). Values are validated
@@ -709,4 +754,149 @@ model ContentAuditLog {
 
   @@index([entityType, entityId])
   @@index([createdAt])
+}
+
+enum ActivityKind {
+  VIEW
+  SEARCH
+  CATEGORY
+}
+
+/// Personalisation history of a signed-in shopper: at most 20 rows per kind, for
+/// at most 90 days (enforced in personalisation.service.ts and by the daily purge). Only ids and
+/// times are kept. Removed with the user, product or category.
+model ShopperActivity {
+  id         String       @id @default(uuid())
+  userId     String
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind       ActivityKind
+  productId  String?
+  product    Product?     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  categoryId String?
+  category   Category?    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  term       String?      @db.VarChar(60)
+  occurredAt DateTime
+
+  @@unique([userId, kind, productId])
+  @@unique([userId, kind, categoryId])
+  @@unique([userId, kind, term])
+  @@index([userId, kind, occurredAt])
+  @@index([occurredAt])
+}
+
+/// Store-wide activity totals for the admin's insight page: how many times each product was
+/// viewed, each category browsed and each (cleaned) search term used, per Lagos calendar day.
+/// No user, session or device is recorded, so a row can't be traced to a shopper. `key` is a
+/// product id, category id or search term, by kind (no foreign key, so totals outlive a deleted
+/// product). Kept for 400 days by the daily clean-up.
+model ActivityDailyCount {
+  day   DateTime     @db.Date
+  kind  ActivityKind
+  key   String       @db.VarChar(60)
+  count Int          @default(0)
+
+  @@id([day, kind, key])
+  @@index([kind, day])
+}
+
+// --- Pickup at a park ------------------------------------------------------------------------
+// Delivery is to a pickup station: a park where a logistics company receives the parcel. The fee
+// is the state's ShippingRate. Stations are deactivated, never deleted, so past orders keep them.
+
+model PickupStation {
+  id             String   @id @default(uuid())
+  name           String
+  address        String
+  // Same spelling as ShippingRate.state and State.name.
+  state          String
+  city           String
+  latitude       Float
+  longitude      Float
+  // Google Places id from the admin's search, so the same park isn't added twice.
+  googlePlaceId  String?  @unique
+  logisticsName  String
+  logisticsPhone String
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  checkouts CheckoutPickup[]
+  orders    OrderPickup[]
+
+  @@index([state, isActive])
+}
+
+// The station chosen at checkout. The server re-checks it (active, in the chosen state) and
+// re-prices from the state's fee before payment.
+model CheckoutPickup {
+  id           String        @id @default(uuid())
+  checkout     Checkout      @relation(fields: [checkoutId], references: [id])
+  checkoutId   String        @unique
+  station      PickupStation @relation(fields: [stationId], references: [id])
+  stationId    String
+  contactName  String
+  contactPhone String
+
+  @@index([stationId])
+}
+
+// The order's pickup details, copied from the station when the order is placed (a later edit to
+// the station doesn't change past orders or labels), plus the dispatch details and step times.
+model OrderPickup {
+  id             String         @id @default(uuid())
+  order          Order          @relation(fields: [orderId], references: [id])
+  orderId        String         @unique
+  station        PickupStation? @relation(fields: [stationId], references: [id], onDelete: SetNull)
+  stationId      String?
+  stationName    String
+  stationAddress String
+  state          String
+  city           String
+  latitude       Float
+  longitude      Float
+  logisticsName  String
+  logisticsPhone String
+  contactName    String
+  contactPhone   String
+  driverName     String?
+  driverPhone    String?
+  waybillNumber  String?
+  dispatchedAt   DateTime?
+  readyAt        DateTime?
+  collectedAt    DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([stationId])
+}
+
+// "My area isn't listed": which states shoppers are waiting for. One row per state and email.
+model PickupAreaRequest {
+  id        String   @id @default(uuid())
+  state     String
+  email     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([state, email])
+  @@index([state])
+}
+
+// In-app notices for shoppers (e.g. "Your order is on its way", "Ready for pickup").
+model CustomerNotification {
+  id        String    @id @default(uuid())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  order     Order?    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   String?
+  type      String
+  title     String
+  message   String
+  link      String?
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, isRead, createdAt])
+  @@index([orderId])
 }

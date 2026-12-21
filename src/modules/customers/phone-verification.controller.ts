@@ -5,6 +5,7 @@ import { clearFailedLogins, isLoginLocked, loginLockedBody, recordFailedLogin } 
 import { clearVerificationCode, consumeVerificationCode, issueVerificationCode } from "../../utils/verification-code";
 import { INVALID_PHONE_MESSAGE, maskPhone, normalizeNigerianPhone } from "../../utils/phone";
 import { sendSms } from "../../utils/sms/termii";
+import { phoneVerificationEnabled } from "../../config/features";
 
 // Phone verification for signed-in customers: a 6-digit SMS code (hashed, 10-minute expiry,
 // 5 attempts) confirms the number on the account. Changing the number needs the password and
@@ -23,6 +24,19 @@ const phoneUnavailable = (res: Response) =>
 	});
 
 const signInAgain = (res: Response) => res.status(401).json({ success: false, message: "Please sign in again" });
+
+/**
+ * Runs first on the SMS routes: with phone verification switched off they answer at once,
+ * so nothing is sent and nobody is left waiting for a text.
+ */
+export const requirePhoneVerification = (_req: Request, res: Response, next: NextFunction) => {
+	if (phoneVerificationEnabled()) return next();
+	return res.status(404).json({
+		success: false,
+		code: "PHONE_VERIFICATION_OFF",
+		message: "Phone verification isn't available.",
+	});
+};
 
 /**
  * Loads the signed-in customer's own number into res.locals.phone (normalised) for the send and

@@ -8,6 +8,7 @@ import {
 } from "../notifications/admin-notification.service";
 import { Role } from "../../shared/enums/user-role.enum";
 import { prisma } from "../../utils/prisma";
+import { passwordConfirmedUntil } from "../../utils/auth-session";
 
 const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -46,6 +47,9 @@ export const getAdminProfile = async (req: Request, res: Response) => {
     email: admin.email,
     name: admin.name,
     created_at: admin.createdAt,
+    // Until when this session's password check lasts (null: sensitive actions will ask for it).
+    // The admin app reads it after a reload; the server decides on every sensitive request.
+    reauthUntil: req.user?.sid ? await passwordConfirmedUntil(userId, req.user.sid) : null,
   });
 };
 

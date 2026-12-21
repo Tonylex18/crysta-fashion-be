@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendSms } from "./termii";
 
-const ENV_KEYS = ["NODE_ENV", "TERMII_API_KEY", "TERMII_SENDER_ID", "TERMII_BASE_URL"] as const;
+const ENV_KEYS = ["NODE_ENV", "TERMII_API_KEY", "TERMII_SENDER_ID", "TERMII_BASE_URL", "PHONE_VERIFICATION_ENABLED"] as const;
 const saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 const setEnv = (values: Partial<Record<(typeof ENV_KEYS)[number], string>>) => {
@@ -9,7 +9,8 @@ const setEnv = (values: Partial<Record<(typeof ENV_KEYS)[number], string>>) => {
 		if (key === "NODE_ENV") continue;
 		delete process.env[key];
 	}
-	Object.assign(process.env, values);
+	// SMS is only sent while phone verification is switched on.
+	Object.assign(process.env, { PHONE_VERIFICATION_ENABLED: "true" }, values);
 };
 
 const API_KEY = "termii-test-key-not-real";
@@ -24,6 +25,18 @@ afterEach(() => {
 });
 
 describe("sendSms (Termii)", () => {
+	it("sends nothing while phone verification is switched off, even with Termii configured", async () => {
+		setEnv({ TERMII_API_KEY: API_KEY, TERMII_SENDER_ID: "enewa", PHONE_VERIFICATION_ENABLED: "false" });
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		const log = vi.spyOn(console, "info").mockImplementation(() => undefined);
+		await expect(sendSms("+2348031234567", "Your code is 123456")).rejects.toThrow(/switched off/);
+		delete process.env.PHONE_VERIFICATION_ENABLED;
+		await expect(sendSms("+2348031234567", "Your code is 123456")).rejects.toThrow(/switched off/);
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(log).not.toHaveBeenCalled();
+	});
+
 	it("posts a plain DND message to Termii without the + in the number", async () => {
 		setEnv({ TERMII_API_KEY: API_KEY, TERMII_SENDER_ID: "Crysta" });
 		const fetchMock = vi.fn(async () => new Response(JSON.stringify({ code: "ok", message_id: "1" }), { status: 200 }));

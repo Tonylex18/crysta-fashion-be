@@ -58,7 +58,15 @@ const envSchema = z.object({
 	CLOUDINARY_API_SECRET: optionalText,
 	// Key for hashing one-time codes (password reset, phone verification). Long random value.
 	CODE_HASH_SECRET: optionalText,
-	// SMS (Termii) for phone verification. Required in production; in development the code is printed instead.
+	// Encrypts admin two-step sign-in secrets: 32 random bytes, base64 (openssl rand -base64 32).
+	// Back it up: without it every admin has to set up two-step sign-in again.
+	TOTP_ENCRYPTION_KEY: optionalText.refine((val) => !val || Buffer.from(val, "base64").length === 32, "TOTP_ENCRYPTION_KEY must be 32 bytes, base64"),
+	// Phone verification by SMS. "true" turns it on; anything else (or unset) leaves it off.
+	PHONE_VERIFICATION_ENABLED: optionalText.refine((val) => !val || /^(true|false)$/i.test(val), "PHONE_VERIFICATION_ENABLED must be true or false"),
+	// Home delivery to a street address. "true" turns it on; otherwise checkout is pickup-only.
+	HOME_DELIVERY_ENABLED: optionalText.refine((val) => !val || /^(true|false)$/i.test(val), "HOME_DELIVERY_ENABLED must be true or false"),
+	// SMS (Termii) for phone verification. Needed in production only when PHONE_VERIFICATION_ENABLED
+	// is true; in development the code is printed instead.
 	TERMII_API_KEY: optionalText,
 	TERMII_SENDER_ID: optionalText,
 	TERMII_BASE_URL: optionalText.refine((val) => {
@@ -73,7 +81,9 @@ const envSchema = z.object({
 	SMS_DAILY_LIMIT: optionalText.refine((val) => !val || /^[0-9]+$/.test(val), "SMS_DAILY_LIMIT must be a whole number"),
 }).superRefine((env, ctx) => {
 	if (env.NODE_ENV !== "production") return;
-	for (const key of ["CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "CODE_HASH_SECRET", "TERMII_API_KEY", "TERMII_SENDER_ID"] as const) {
+	const smsOn = env.PHONE_VERIFICATION_ENABLED?.toLowerCase() === "true";
+	const required = ["CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "CODE_HASH_SECRET", "TOTP_ENCRYPTION_KEY", ...(smsOn ? (["TERMII_API_KEY", "TERMII_SENDER_ID"] as const) : [])] as const;
+	for (const key of required) {
 		if (!env[key]) {
 			ctx.addIssue({ code: "custom", path: [key], message: `${key} is required in production` });
 		}
