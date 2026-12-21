@@ -90,6 +90,10 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	// Store-wide counters these tests added (every search term here contains WORD).
+	await prisma.activityDailyCount.deleteMany({
+		where: { OR: [{ key: { in: [...ids.products, ...ids.categories] } }, { kind: "SEARCH", key: { contains: WORD } }] },
+	});
 	await prisma.orderItem.deleteMany({ where: { orderId: { in: ids.orders } } });
 	await prisma.order.deleteMany({ where: { id: { in: ids.orders } } });
 	const carts = await prisma.cart.findMany({ where: { userId: { in: ids.users } }, select: { id: true } });
@@ -116,10 +120,10 @@ describe("search terms kept for history", () => {
 describe("recording searches and categories (signed in)", () => {
 	it("stores cleaned terms only, and ignores unknown categories", async () => {
 		const s = await shopper();
-		expect((await s.post("/api/user/activity/searches", { term: "  Ankle BOOTS " })).status).toBe(204);
+		expect((await s.post("/api/user/activity/searches", { term: `  Ankle ${WORD.toUpperCase()} ` })).status).toBe(204);
 		expect((await s.post("/api/user/activity/searches", { term: "me@example.com" })).status).toBe(204);
 		expect((await s.post("/api/user/activity/searches", { term: "08031234567" })).status).toBe(204);
-		expect(await stored(s.id, "SEARCH")).toEqual(["ankle boots"]);
+		expect(await stored(s.id, "SEARCH")).toEqual([`ankle ${WORD}`]);
 
 		expect((await s.post("/api/user/activity/categories", { categoryId: shoes })).status).toBe(204);
 		expect((await s.post("/api/user/activity/categories", { categoryId: crypto.randomUUID() })).status).toBe(204);
@@ -129,11 +133,11 @@ describe("recording searches and categories (signed in)", () => {
 
 	it(`keeps only the newest ${MAX_ACTIVITY} searches`, async () => {
 		const s = await shopper();
-		for (let i = 0; i < MAX_ACTIVITY + 2; i++) await s.post("/api/user/activity/searches", { term: `term ${"abcdefghijklmnopqrstuv"[i]}` });
+		for (let i = 0; i < MAX_ACTIVITY + 2; i++) await s.post("/api/user/activity/searches", { term: `${WORD} ${"abcdefghijklmnopqrstuv"[i]}` });
 		const terms = await stored(s.id, "SEARCH");
 		expect(terms).toHaveLength(MAX_ACTIVITY);
-		expect(terms[0]).toBe("term v");
-		expect(terms).not.toContain("term a");
+		expect(terms[0]).toBe(`${WORD} v`);
+		expect(terms).not.toContain(`${WORD} a`);
 	});
 
 	it("merges searches and categories from this device, dropping personal terms", async () => {

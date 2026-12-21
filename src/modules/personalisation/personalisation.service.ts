@@ -86,6 +86,9 @@ export const sanitiseEntries = (kind: ActivityKind, raw: unknown, now = new Date
 /** Reads one entry's key (e.g. the body of a single record call); null if invalid. */
 export const entryKey = (kind: ActivityKind, entry: unknown) => KINDS[kind].key(entry);
 
+/** True when the key points at a real product or category (search terms are always fine once cleaned). */
+export const isKnownKey = async (kind: ActivityKind, key: string) => (await KINDS[kind].known([key])).has(key);
+
 /**
  * Saves entries of one kind (a newer time wins over a stored one), then keeps only the newest
  * MAX_ACTIVITY inside the window. Keys that point at nothing real are ignored.

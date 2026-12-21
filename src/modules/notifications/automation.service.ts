@@ -4,6 +4,7 @@ import { renderEmailTemplate } from "../../utils/sendMail/templates";
 import { prisma } from "../../utils/prisma";
 import logger from "../../utils/logging";
 import { purgeExpiredShopperActivity } from "../personalisation/personalisation.service";
+import { purgeOldActivityCounts } from "../insights/activity-insights.service";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * ONE_HOUR_MS;
@@ -550,6 +551,8 @@ export const startAutomationJobs = () => {
       if (isWithinSendWindow(now, purgeSlot)) {
         const removed = await purgeExpiredShopperActivity(now);
         if (removed > 0) logger.general.info(`Removed ${removed} expired personalisation history rows`);
+        const oldCounts = await purgeOldActivityCounts(now);
+        if (oldCounts > 0) logger.general.info(`Removed ${oldCounts} expired activity total rows`);
       }
       if (isWithinSendWindow(now, digestSlot)) await sendDailyNewsletterDigest(digestSlot);
       if (isWithinSendWindow(now, weeklySlot)) await sendWeeklyAdminReports(weeklySlot);

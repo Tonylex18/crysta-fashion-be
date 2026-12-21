@@ -727,7 +727,7 @@ enum ActivityKind {
   CATEGORY
 }
 
-/// Personalisation history of a signed-in shopper who allowed it: at most 20 rows per kind, for
+/// Personalisation history of a signed-in shopper: at most 20 rows per kind, for
 /// at most 90 days (enforced in personalisation.service.ts and by the daily purge). Only ids and
 /// times are kept. Removed with the user, product or category.
 model ShopperActivity {
@@ -747,4 +747,19 @@ model ShopperActivity {
   @@unique([userId, kind, term])
   @@index([userId, kind, occurredAt])
   @@index([occurredAt])
+}
+
+/// Store-wide activity totals for the admin's insight page: how many times each product was
+/// viewed, each category browsed and each (cleaned) search term used, per Lagos calendar day.
+/// No user, session or device is recorded, so a row can't be traced to a shopper. `key` is a
+/// product id, category id or search term, by kind (no foreign key, so totals outlive a deleted
+/// product). Kept for 400 days by the daily clean-up.
+model ActivityDailyCount {
+  day   DateTime     @db.Date
+  kind  ActivityKind
+  key   String       @db.VarChar(60)
+  count Int          @default(0)
+
+  @@id([day, kind, key])
+  @@index([kind, day])
 }

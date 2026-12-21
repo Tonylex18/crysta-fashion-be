@@ -226,6 +226,16 @@ export const activityLimiter = rateLimit({
 	message: message("Too many requests, please try again later."),
 });
 
+// Guests' activity events (store-wide totals only), per IP. The IP is used for the limit only and
+// never stored with the totals.
+export const activityEventLimiter = rateLimit({
+	...baseOptions,
+	windowMs: 15 * MINUTE,
+	limit: limitFor(300, 3000),
+	store: sharedStore("activity-ip"),
+	message: message("Too many requests, please try again later."),
+});
+
 /** The sign-in limiter (per IP, failed attempts only), for other routes that check a password. */
 export const passwordCheckLimiter = authLimiter;
 

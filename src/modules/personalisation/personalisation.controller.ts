@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { prisma } from "../../utils/prisma";
 import { logSafeFailure } from "./safe-log";
+import { countIfKnown } from "../insights/activity-insights.controller";
 import { getCurrentFlashSale } from "../flash-sales/flash-sale.service";
 import { mapProduct } from "../products/product.controller";
 import { SHOP_VISIBLE } from "../products/product-visibility";
@@ -37,6 +38,9 @@ const recordOne = (kind: ActivityKind, read: (body: any) => unknown, invalid: { 
 		}
 		try {
 			await saveActivity(userId, kind, [{ key, at: new Date() }]);
+			// Also counted in the store-wide totals (no link to the shopper). Not done on merge:
+			// those events were already counted when the guest made them.
+			await countIfKnown(kind, key);
 			return res.status(204).end();
 		} catch (error) {
 			logFailure(`record ${kind.toLowerCase()}`, error);

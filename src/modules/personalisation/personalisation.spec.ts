@@ -69,6 +69,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	await prisma.activityDailyCount.deleteMany({ where: { key: { in: [...ids.products, ...ids.categories] } } });
 	await prisma.shopperActivity.deleteMany({ where: { userId: { in: ids.users } } });
 	await prisma.user.deleteMany({ where: { id: { in: ids.users } } });
 	await prisma.product.deleteMany({ where: { id: { in: ids.products } } });
