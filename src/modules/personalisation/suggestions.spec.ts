@@ -47,12 +47,11 @@ const product = async (label: string, data: { categoryId?: string; isActive?: bo
 	return created.id;
 };
 
-const shopper = async (consent: boolean) => {
+const shopper = async () => {
 	const hash = hashPassword(PASSWORD);
 	const user = await prisma.user.create({
 		data: {
 			email: `sugg-${WORD}-${ids.users.length}@example.com`, name: "Sugg", password: hash, passwordHash: hash, isEmailVerified: true,
-			personalisationConsentAt: consent ? new Date() : null,
 		},
 	});
 	ids.users.push(user.id);
@@ -114,12 +113,8 @@ describe("search terms kept for history", () => {
 });
 
 describe("recording searches and categories (signed in)", () => {
-	it("needs consent, stores cleaned terms only, and ignores unknown categories", async () => {
-		const off = await shopper(false);
-		expect((await off.post("/api/user/activity/searches", { term: "boots" })).status).toBe(403);
-		expect((await off.post("/api/user/activity/categories", { categoryId: shoes })).status).toBe(403);
-
-		const s = await shopper(true);
+	it("stores cleaned terms only, and ignores unknown categories", async () => {
+		const s = await shopper();
 		expect((await s.post("/api/user/activity/searches", { term: "  Ankle BOOTS " })).status).toBe(204);
 		expect((await s.post("/api/user/activity/searches", { term: "me@example.com" })).status).toBe(204);
 		expect((await s.post("/api/user/activity/searches", { term: "08031234567" })).status).toBe(204);
@@ -132,7 +127,7 @@ describe("recording searches and categories (signed in)", () => {
 	});
 
 	it(`keeps only the newest ${MAX_ACTIVITY} searches`, async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		for (let i = 0; i < MAX_ACTIVITY + 2; i++) await s.post("/api/user/activity/searches", { term: `term ${"abcdefghijklmnopqrstuv"[i]}` });
 		const terms = await stored(s.id, "SEARCH");
 		expect(terms).toHaveLength(MAX_ACTIVITY);
@@ -141,7 +136,7 @@ describe("recording searches and categories (signed in)", () => {
 	});
 
 	it("merges searches and categories from this device, dropping personal terms", async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		const at = new Date().toISOString();
 		const res = await s.post("/api/user/activity/merge", {
 			searches: [{ term: "Linen Shirt", at }, { term: "ada@example.com", at }],
@@ -192,16 +187,16 @@ describe("Based on your search", () => {
 		expect((await request(app).post("/api/products/suggestions").send({ terms: "boots" })).status).toBe(400);
 	});
 
-	it("signed in: uses the account's history; without consent returns nothing", async () => {
-		const s = await shopper(true);
+	it("signed in: uses the account's history; without history returns nothing", async () => {
+		const s = await shopper();
 		await s.post("/api/user/activity/searches", { term: WORD });
 		await s.post("/api/user/activity/views", { productId: viewedMatch });
 		const found = idsOf(await s.get("/api/user/activity/based-on-search"));
 		expect(found).toContain(byName);
 		expect(found).not.toContain(viewedMatch);
 
-		const off = await shopper(false);
-		expect((await off.get("/api/user/activity/based-on-search")).body.data).toEqual([]);
+		const fresh = await shopper();
+		expect((await fresh.get("/api/user/activity/based-on-search")).body.data).toEqual([]);
 	});
 });
 
@@ -223,7 +218,7 @@ describe("Recommended for you", () => {
 	});
 
 	it("signed in: uses wishlist and orders, leaves out the cart and anything bought", async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		await prisma.wishlistItem.create({ data: { userId: s.id, productId: inBags } });
 		const order = await prisma.order.create({
 			data: { userId: s.id, status: "DELIVERED", items: { create: [{ productId: inShoesLow, name: "Sugg shoes-low", priceKobo: 500_000, weightGrams: 500, quantity: 1 }] } },
@@ -240,19 +235,11 @@ describe("Recommended for you", () => {
 		expect(found).not.toContain(inShoesLow); // bought
 	});
 
-	it("signed in without consent: Popular picks, reading no wishlist, orders or cart", async () => {
-		const s = await shopper(false);
-		await prisma.wishlistItem.create({ data: { userId: s.id, productId: inBags } });
-		const wishlist = vi.spyOn(prisma.wishlistItem, "findMany");
-		const orders = vi.spyOn(prisma.orderItem, "findMany");
-		try {
-			const res = await s.get("/api/user/activity/recommended");
-			expect(res.body.personalised).toBe(false);
-			expect(wishlist).not.toHaveBeenCalled();
-			expect(orders).not.toHaveBeenCalled();
-		} finally {
-			wishlist.mockRestore();
-			orders.mockRestore();
-		}
+	it("signed in with no history at all: Popular picks", async () => {
+		const s = await shopper();
+		const res = await s.get("/api/user/activity/recommended");
+		expect(res.status).toBe(200);
+		expect(res.body.personalised).toBe(false);
+		expect(res.body.data.length).toBeGreaterThan(0);
 	});
 });

@@ -4,27 +4,23 @@ import { logSafeFailure } from "./safe-log";
 import { getCurrentFlashSale } from "../flash-sales/flash-sale.service";
 import { mapProduct } from "../products/product.controller";
 import { SHOP_VISIBLE } from "../products/product-visibility";
-import { basedOnSearch, categoriesOfProducts, popularPicks, recommended } from "../products/product-suggestions";
+import { basedOnSearch, categoriesOfProducts, recommended } from "../products/product-suggestions";
 import { ActivityKind } from "../../generated/prisma/client";
 import {
 	clearHistory,
 	entryKey,
-	getSettings,
-	hasConsent,
 	MAX_ACTIVITY,
 	recentViewIds,
 	sanitiseEntries,
 	saveActivity,
-	setConsent,
 	shopperHistory,
 } from "./personalisation.service";
 
 // Routes under /api/user, all behind authenticate. Errors are generic; details go to the log.
 
-const SETTINGS_FAILED = "We couldn't update your personalisation settings right now. Please try again.";
+const SAVE_FAILED = "We couldn't update your history right now. Please try again.";
 const HISTORY_FAILED = "We couldn't load your history right now.";
 const SUGGESTIONS_FAILED = "We couldn't load these products right now.";
-const NO_CONSENT = "Turn on personalisation to keep a history.";
 
 const userIdOf = (req: Request) => req.user?.id;
 const unauthorised = (res: Response) => res.status(401).json({ success: false, message: "Please sign in." });
@@ -41,42 +37,13 @@ const recordOne = (kind: ActivityKind, read: (body: any) => unknown, invalid: { 
 			return invalid.status === 204 ? res.status(204).end() : res.status(invalid.status).json({ success: false, message: invalid.message });
 		}
 		try {
-			if (!(await hasConsent(userId))) return res.status(403).json({ success: false, message: NO_CONSENT });
 			await saveActivity(userId, kind, [{ key, at: new Date() }]);
 			return res.status(204).end();
 		} catch (error) {
 			logFailure(`record ${kind.toLowerCase()}`, error);
-			return res.status(500).json({ success: false, message: SETTINGS_FAILED });
+			return res.status(500).json({ success: false, message: SAVE_FAILED });
 		}
 	};
-
-/** GET /api/user/personalisation */
-export const getPersonalisation = async (req: Request, res: Response) => {
-	const userId = userIdOf(req);
-	if (!userId) return unauthorised(res);
-	try {
-		return res.status(200).json({ success: true, data: await getSettings(userId) });
-	} catch (error) {
-		logFailure("get", error);
-		return res.status(500).json({ success: false, message: SETTINGS_FAILED });
-	}
-};
-
-/** PUT /api/user/personalisation { consent: boolean }. Off also deletes the history. */
-export const updatePersonalisation = async (req: Request, res: Response) => {
-	const userId = userIdOf(req);
-	if (!userId) return unauthorised(res);
-	const consent = req.body?.consent;
-	if (typeof consent !== "boolean") {
-		return res.status(400).json({ success: false, message: "Choose on or off." });
-	}
-	try {
-		return res.status(200).json({ success: true, data: await setConsent(userId, consent) });
-	} catch (error) {
-		logFailure("update", error);
-		return res.status(500).json({ success: false, message: SETTINGS_FAILED });
-	}
-};
 
 /** POST /api/user/activity/views { productId } */
 export const recordProductView = recordOne(ActivityKind.VIEW, (body) => ({ id: body?.productId }), { status: 400, message: "Unknown product." });
@@ -107,22 +74,20 @@ export const mergeActivity = async (req: Request, res: Response) => {
 		return res.status(400).json({ success: false, message: `Send at most ${MAX_ACTIVITY} items of each kind.` });
 	}
 	try {
-		if (!(await hasConsent(userId))) return res.status(403).json({ success: false, message: NO_CONSENT });
 		for (const [kind, entries] of cleaned) await saveActivity(userId, kind, entries!);
 		return res.status(204).end();
 	} catch (error) {
 		logFailure("merge", error);
-		return res.status(500).json({ success: false, message: SETTINGS_FAILED });
+		return res.status(500).json({ success: false, message: SAVE_FAILED });
 	}
 };
 
-/** GET /api/user/activity/based-on-search: from the account's searches and categories. Empty without consent. */
+/** GET /api/user/activity/based-on-search: from the account's searches and categories. Empty without history. */
 export const getBasedOnSearchForUser = async (req: Request, res: Response) => {
 	const userId = userIdOf(req);
 	if (!userId) return unauthorised(res);
 	try {
 		const history = await shopperHistory(userId);
-		if (!history) return res.status(200).json({ success: true, data: [] });
 		const data = await basedOnSearch({ terms: history.searchTerms, categoryIds: history.categoryIds, exclude: history.viewedIds });
 		return res.status(200).json({ success: true, data });
 	} catch (error) {
@@ -133,16 +98,14 @@ export const getBasedOnSearchForUser = async (req: Request, res: Response) => {
 
 /**
  * GET /api/user/activity/recommended: top rated in the shopper's categories (from views, browsed
- * categories, wishlist and past orders), leaving out the cart and anything bought. Without
- * consent this is "Popular picks" and reads no personal data at all.
+ * categories, wishlist and past orders), leaving out the cart and anything bought. With none of
+ * those it is "Popular picks" (personalised: false).
  */
 export const getRecommendedForUser = async (req: Request, res: Response) => {
 	const userId = userIdOf(req);
 	if (!userId) return unauthorised(res);
 	try {
 		const history = await shopperHistory(userId);
-		if (!history) return res.status(200).json({ success: true, personalised: false, data: await popularPicks() });
-
 		const [wishlist, bought, cart] = await Promise.all([
 			prisma.wishlistItem.findMany({ where: { userId }, select: { productId: true }, take: 50 }),
 			prisma.orderItem.findMany({
@@ -196,6 +159,6 @@ export const clearActivity = async (req: Request, res: Response) => {
 		return res.status(200).json({ success: true, message: "History cleared." });
 	} catch (error) {
 		logFailure("clear", error);
-		return res.status(500).json({ success: false, message: SETTINGS_FAILED });
+		return res.status(500).json({ success: false, message: SAVE_FAILED });
 	}
 };

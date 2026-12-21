@@ -9,7 +9,7 @@ import { activityLimiter, emailSendGuards, passwordCheckLimiter, phoneSendGuards
 import { requireTurnstile } from "../../shared/middleware/require-turnstile";
 import { requestPasswordReset, resetPassword } from "./password-reset.controller";
 import { changePhone, loadCustomerPhone, sendPhoneCode, verifyPhoneCode } from "./phone-verification.controller";
-import { clearActivity, getBasedOnSearchForUser, getPersonalisation, getRecentlyViewedForUser, getRecommendedForUser, mergeActivity, recordCategoryVisit, recordProductView, recordSearch, updatePersonalisation } from "../personalisation/personalisation.controller";
+import { clearActivity, getBasedOnSearchForUser, getRecentlyViewedForUser, getRecommendedForUser, mergeActivity, recordCategoryVisit, recordProductView, recordSearch } from "../personalisation/personalisation.controller";
 
 const userRoutes = express.Router();
 
@@ -35,9 +35,7 @@ userRoutes.get('/get-delivery-details', authenticate, userController.getDelivery
 userRoutes.put('/update-delivery-information', authenticate, userController.updateDeliveryInformation)
 userRoutes.get('/addresses', authenticate, userController.getSavedAddresses)
 userRoutes.post('/addresses', authenticate, userController.saveAddress)
-// Personalisation (recently viewed). Only kept with consent; turning it off or clearing needs no re-auth.
-userRoutes.get('/personalisation', authenticate, getPersonalisation)
-userRoutes.put('/personalisation', authenticate, activityLimiter, updatePersonalisation)
+// Personalisation history (recently viewed, suggestions). Clearing it needs no re-auth.
 userRoutes.post('/activity/views', authenticate, activityLimiter, recordProductView)
 userRoutes.post('/activity/searches', authenticate, activityLimiter, recordSearch)
 userRoutes.post('/activity/categories', authenticate, activityLimiter, recordCategoryVisit)

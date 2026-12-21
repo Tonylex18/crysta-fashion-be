@@ -215,7 +215,7 @@ const phoneVerifyLimiter = rateLimit({
 	message: message("Too many verification attempts for this number, please try again later."),
 });
 
-// Personalisation writes (record a view, merge, consent, clear), per signed-in shopper. A
+// Personalisation writes (record a view, search or category, merge, clear), per signed-in shopper. A
 // shopper browsing quickly records a view per product page, so this is generous.
 export const activityLimiter = rateLimit({
 	...baseOptions,

@@ -2,63 +2,15 @@ import { ActivityKind } from "../../generated/prisma/client";
 import { prisma } from "../../utils/prisma";
 import { UUID } from "../products/product-visibility";
 
-// Account-backed personalisation history. Only kept for shoppers who allowed it
-// (User.personalisationConsentAt), at most MAX_ACTIVITY rows per kind and for at most
-// HISTORY_DAYS days. Only ids and times are stored.
+// Account-backed personalisation history, kept for every signed-in shopper: at most
+// MAX_ACTIVITY rows per kind and for at most HISTORY_DAYS days. Only ids, cleaned search terms
+// and times are stored.
 
 export const MAX_ACTIVITY = 20;
 export const HISTORY_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const historyCutoff = (now = new Date()) => new Date(now.getTime() - HISTORY_DAYS * DAY_MS);
-
-export const hasConsent = async (userId: string) => {
-	const user = await prisma.user.findUnique({ where: { id: userId }, select: { personalisationConsentAt: true } });
-	return Boolean(user?.personalisationConsentAt);
-};
-
-export type PersonalisationSettings = { consent: boolean; consentedAt: Date | null; withdrawnAt: Date | null };
-
-const SETTINGS_SELECT = { personalisationConsentAt: true, personalisationWithdrawnAt: true } as const;
-const toSettings = (user: { personalisationConsentAt: Date | null; personalisationWithdrawnAt: Date | null } | null): PersonalisationSettings => ({
-	consent: Boolean(user?.personalisationConsentAt),
-	consentedAt: user?.personalisationConsentAt ?? null,
-	withdrawnAt: user?.personalisationWithdrawnAt ?? null,
-});
-
-/**
- * The account's choice: on, off after a withdrawal (withdrawnAt set), or never asked (both null).
- * The storefront uses withdrawnAt so an older "Allow" on some device can't switch it back on.
- */
-export const getSettings = async (userId: string) =>
-	toSettings(await prisma.user.findUnique({ where: { id: userId }, select: SETTINGS_SELECT }));
-
-/**
- * On: stamps the consent time (kept if already on) and clears any withdrawal.
- * Off: records the withdrawal and deletes every history row, in one transaction.
- */
-export const setConsent = async (userId: string, consent: boolean) => {
-	if (consent) {
-		const current = await getSettings(userId);
-		if (current.consent && !current.withdrawnAt) return current;
-		return toSettings(
-			await prisma.user.update({
-				where: { id: userId },
-				data: { personalisationConsentAt: current.consentedAt ?? new Date(), personalisationWithdrawnAt: null },
-				select: SETTINGS_SELECT,
-			}),
-		);
-	}
-	const [, user] = await prisma.$transaction([
-		prisma.shopperActivity.deleteMany({ where: { userId } }),
-		prisma.user.update({
-			where: { id: userId },
-			data: { personalisationConsentAt: null, personalisationWithdrawnAt: new Date() },
-			select: SETTINGS_SELECT,
-		}),
-	]);
-	return toSettings(user);
-};
 
 // ---- What each kind stores -------------------------------------------------------------
 
@@ -185,15 +137,13 @@ const recentKeys = async (userId: string, kind: ActivityKind, now: Date) => {
 	return rows.map((row) => row[field]!);
 };
 
-/** Product ids the shopper viewed, newest first, inside the window. Empty without consent. */
-export const recentViewIds = async (userId: string, now = new Date()) =>
-	(await hasConsent(userId)) ? recentKeys(userId, ActivityKind.VIEW, now) : [];
+/** Product ids the shopper viewed, newest first, inside the window. */
+export const recentViewIds = (userId: string, now = new Date()) => recentKeys(userId, ActivityKind.VIEW, now);
 
 export type ShopperHistory = { viewedIds: string[]; searchTerms: string[]; categoryIds: string[] };
 
-/** All three lists, newest first. Null without consent (callers then use no personal data at all). */
-export const shopperHistory = async (userId: string, now = new Date()): Promise<ShopperHistory | null> => {
-	if (!(await hasConsent(userId))) return null;
+/** All three lists, newest first. */
+export const shopperHistory = async (userId: string, now = new Date()): Promise<ShopperHistory> => {
 	const [viewedIds, searchTerms, categoryIds] = await Promise.all([
 		recentKeys(userId, ActivityKind.VIEW, now),
 		recentKeys(userId, ActivityKind.SEARCH, now),
@@ -204,13 +154,8 @@ export const shopperHistory = async (userId: string, now = new Date()): Promise<
 
 export const clearHistory = (userId: string) => prisma.shopperActivity.deleteMany({ where: { userId } });
 
-/**
- * Daily clean-up: removes history older than the window, and any history of a shopper who no
- * longer allows personalisation (in case a row slipped in around a withdrawal). Safe to repeat.
- */
+/** Daily clean-up: removes history older than the window. Safe to repeat. */
 export const purgeExpiredShopperActivity = async (now = new Date()) => {
-	const { count } = await prisma.shopperActivity.deleteMany({
-		where: { OR: [{ occurredAt: { lte: historyCutoff(now) } }, { user: { personalisationConsentAt: null } }] },
-	});
+	const { count } = await prisma.shopperActivity.deleteMany({ where: { occurredAt: { lte: historyCutoff(now) } } });
 	return count;
 };

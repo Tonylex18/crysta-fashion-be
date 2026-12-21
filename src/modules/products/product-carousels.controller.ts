@@ -112,7 +112,7 @@ export const getSuggestions = async (req: Request, res: Response) => {
 /**
  * POST /api/products/recommended { viewed?, categories?, exclude? }: "Recommended for you" for a
  * guest, from the categories of viewed products and browsed categories. Sent nothing (no
- * consent, or no history yet), it returns "Popular picks" with personalised: false.
+ * history yet), it returns "Popular picks" with personalised: false.
  */
 export const getRecommended = async (req: Request, res: Response) => {
 	const viewed = idArray(req.body?.viewed);

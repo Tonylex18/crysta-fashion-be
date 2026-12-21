@@ -31,12 +31,11 @@ const product = async (label: string, data: { isActive?: boolean; stock?: number
 };
 
 type Shopper = Awaited<ReturnType<typeof shopper>>;
-const shopper = async (consent = false) => {
+const shopper = async () => {
 	const hash = hashPassword(PASSWORD);
 	const user = await prisma.user.create({
 		data: {
 			email: `${TAG}-${ids.users.length}@example.com`, name: "Perso", password: hash, passwordHash: hash, isEmailVerified: true,
-			personalisationConsentAt: consent ? new Date() : null,
 		},
 	});
 	ids.users.push(user.id);
@@ -45,7 +44,6 @@ const shopper = async (consent = false) => {
 	return {
 		id: user.id,
 		get: (path: string) => request(app).get(path).set("Authorization", auth),
-		put: (path: string, body: object) => request(app).put(path).set("Authorization", auth).send(body),
 		post: (path: string, body: object) => request(app).post(path).set("Authorization", auth).send(body),
 		del: (path: string) => request(app).delete(path).set("Authorization", auth),
 	};
@@ -81,8 +79,6 @@ afterAll(async () => {
 describe("personalisation routes need a signed-in shopper", () => {
 	it("answers 401 without a token", async () => {
 		const checks = [
-			request(app).get("/api/user/personalisation"),
-			request(app).put("/api/user/personalisation").send({ consent: true }),
 			request(app).post("/api/user/activity/views").send({ productId: shown[0] }),
 			request(app).post("/api/user/activity/merge").send({ views: [] }),
 			request(app).get("/api/user/activity/recently-viewed"),
@@ -92,58 +88,20 @@ describe("personalisation routes need a signed-in shopper", () => {
 	});
 });
 
-describe("server-side consent check", () => {
-	it("stores nothing without consent and returns an empty list", async () => {
-		const s = await shopper(false);
-		const view = await s.post("/api/user/activity/views", { productId: shown[0] });
-		expect(view.status).toBe(403);
-		expect(view.body.message).toBe("Turn on personalisation to keep a history.");
-		const merge = await s.post("/api/user/activity/merge", { views: [{ id: shown[1], at: new Date().toISOString() }] });
-		expect(merge.status).toBe(403);
-		expect(await rows(s.id)).toHaveLength(0);
-		expect(await recentIds(s)).toEqual([]);
-	});
-
-	it("turns consent on and off; off deletes the history", async () => {
-		const s = await shopper(false);
-		expect((await s.put("/api/user/personalisation", { consent: "yes" })).status).toBe(400);
-		const on = await s.put("/api/user/personalisation", { consent: true });
-		expect(on.status).toBe(200);
-		expect(on.body.data.consent).toBe(true);
-		expect((await s.get("/api/user/personalisation")).body.data.consent).toBe(true);
-
-		await s.post("/api/user/activity/views", { productId: shown[0] });
-		expect(await rows(s.id)).toHaveLength(1);
-
-		const off = await s.put("/api/user/personalisation", { consent: false });
-		expect(off.body.data).toMatchObject({ consent: false, consentedAt: null });
-		expect(await rows(s.id)).toHaveLength(0);
-		expect((await s.post("/api/user/activity/views", { productId: shown[0] })).status).toBe(403);
-	});
-
-	it("tells a withdrawal apart from never asked, and turning it on again clears the withdrawal", async () => {
-		const s = await shopper(false);
-		const never = (await s.get("/api/user/personalisation")).body.data;
-		expect(never).toEqual({ consent: false, consentedAt: null, withdrawnAt: null });
-
-		await s.put("/api/user/personalisation", { consent: true });
-		const before = Date.now();
-		await s.put("/api/user/personalisation", { consent: false });
-		const withdrawn = (await s.get("/api/user/personalisation")).body.data;
-		expect(withdrawn.consent).toBe(false);
-		expect(withdrawn.consentedAt).toBeNull();
-		expect(new Date(withdrawn.withdrawnAt).getTime()).toBeGreaterThanOrEqual(before - 1000);
-
-		const again = (await s.put("/api/user/personalisation", { consent: true })).body.data;
-		expect(again.consent).toBe(true);
-		expect(again.withdrawnAt).toBeNull();
-		expect(new Date(again.consentedAt).getTime()).toBeGreaterThanOrEqual(before - 1000);
+describe("history is kept without asking", () => {
+	it("records and merges for any signed-in shopper, and the consent routes are gone", async () => {
+		const s = await shopper();
+		expect((await s.post("/api/user/activity/views", { productId: shown[0] })).status).toBe(204);
+		const merge = await s.post("/api/user/activity/merge", { views: [{ id: shown[1], at: new Date(Date.now() - 1000).toISOString() }] });
+		expect(merge.status).toBe(204);
+		expect(await recentIds(s)).toEqual([shown[0], shown[1]]);
+		expect((await s.get("/api/user/personalisation")).status).toBe(404);
 	});
 });
 
 describe("recording views", () => {
 	it("records a view once, moves it to the front when seen again, and ignores unknown products", async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		expect((await s.post("/api/user/activity/views", { productId: shown[0] })).status).toBe(204);
 		expect((await s.post("/api/user/activity/views", { productId: shown[1] })).status).toBe(204);
 		expect((await s.post("/api/user/activity/views", { productId: shown[0] })).status).toBe(204);
@@ -153,7 +111,7 @@ describe("recording views", () => {
 	});
 
 	it(`keeps only the newest ${MAX_ACTIVITY} views`, async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		for (const id of shown) await s.post("/api/user/activity/views", { productId: id });
 		const kept = (await rows(s.id)).map((r) => r.productId);
 		expect(kept).toHaveLength(MAX_ACTIVITY);
@@ -163,7 +121,7 @@ describe("recording views", () => {
 
 describe("merging this device's history on sign-in", () => {
 	it("keeps the newer time, clamps future times, and drops old or invalid entries", async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		const now = Date.now();
 		await prisma.shopperActivity.createMany({
 			data: [
@@ -190,7 +148,7 @@ describe("merging this device's history on sign-in", () => {
 	});
 
 	it(`refuses more than ${MAX_ACTIVITY} entries and keeps the cap after merging`, async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		const tooMany = shown.slice(0, MAX_ACTIVITY + 1).map((id) => ({ id, at: new Date().toISOString() }));
 		expect((await s.post("/api/user/activity/merge", { views: tooMany })).status).toBe(400);
 		expect((await s.post("/api/user/activity/merge", { views: "nope" })).status).toBe(400);
@@ -204,7 +162,7 @@ describe("merging this device's history on sign-in", () => {
 
 describe("GET /api/user/activity/recently-viewed", () => {
 	it("returns visible, in-stock products only, newest first, with checkout pricing", async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		for (const id of [shown[0], inactive, soldOut, inHiddenCategory, shown[1]]) {
 			await s.post("/api/user/activity/views", { productId: id });
 		}
@@ -222,7 +180,7 @@ describe("GET /api/user/activity/recently-viewed", () => {
 
 describe("expiry and the daily clean-up job", () => {
 	it(`hides views older than ${HISTORY_DAYS} days and the clean-up deletes them`, async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		const now = Date.now();
 		await prisma.shopperActivity.createMany({
 			data: [
@@ -236,37 +194,28 @@ describe("expiry and the daily clean-up job", () => {
 		expect((await rows(s.id)).map((r) => r.productId)).toEqual([shown[1]]);
 	});
 
-	it("the clean-up deletes history of a shopper without consent and leaves others alone", async () => {
-		const withConsent = await shopper(true);
-		const without = await shopper(false);
-		const at = new Date();
-		await prisma.shopperActivity.createMany({
-			data: [
-				{ userId: withConsent.id, kind: ActivityKind.VIEW, productId: shown[0], occurredAt: at },
-				{ userId: without.id, kind: ActivityKind.VIEW, productId: shown[0], occurredAt: at }, // e.g. slipped in during a withdrawal
-			],
-		});
+	it("the clean-up leaves recent history alone", async () => {
+		const s = await shopper();
+		await prisma.shopperActivity.create({ data: { userId: s.id, kind: ActivityKind.VIEW, productId: shown[0], occurredAt: new Date() } });
 		await purgeExpiredShopperActivity();
-		expect(await rows(withConsent.id)).toHaveLength(1);
-		expect(await rows(without.id)).toHaveLength(0);
+		expect(await rows(s.id)).toHaveLength(1);
 	});
 });
 
 describe("clearing and deleting", () => {
-	it("clear history removes only the shopper's own rows and keeps consent on", async () => {
-		const a = await shopper(true);
-		const b = await shopper(true);
+	it("clear history removes only the shopper's own rows", async () => {
+		const a = await shopper();
+		const b = await shopper();
 		await a.post("/api/user/activity/views", { productId: shown[0] });
 		await b.post("/api/user/activity/views", { productId: shown[0] });
 		const res = await a.del("/api/user/activity");
 		expect(res.status).toBe(200);
 		expect(await rows(a.id)).toHaveLength(0);
 		expect(await rows(b.id)).toHaveLength(1);
-		expect((await a.get("/api/user/personalisation")).body.data.consent).toBe(true);
 	});
 
 	it("deleting the account or the product removes the history with it", async () => {
-		const s = await shopper(true);
+		const s = await shopper();
 		const extra = await product("extra");
 		await s.post("/api/user/activity/views", { productId: shown[0] });
 		await s.post("/api/user/activity/views", { productId: extra });
