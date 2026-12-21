@@ -7,3 +7,11 @@
  */
 export const phoneVerificationEnabled = (): boolean =>
 	process.env.PHONE_VERIFICATION_ENABLED?.trim().toLowerCase() === "true";
+
+/**
+ * Home delivery to a street address. Off unless HOME_DELIVERY_ENABLED is "true": checkout is
+ * pickup-only (a park station), and the address step refuses. The address code is kept so it can
+ * be switched back on. Read on each call, so tests can switch it.
+ */
+export const homeDeliveryEnabled = (): boolean =>
+	process.env.HOME_DELIVERY_ENABLED?.trim().toLowerCase() === "true";

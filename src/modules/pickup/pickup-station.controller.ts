@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { logSafeFailure } from "../personalisation/safe-log";
 import { createStation, listStations, StationError, updateStation } from "./pickup-station.service";
+import { listCheckoutStations } from "./pickup-checkout.service";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -20,6 +21,16 @@ export const listStationsForAdmin = async (req: Request, res: Response) => {
 		return res.status(200).json({ success: true, data: await listStations({ state, active }) });
 	} catch (error) {
 		logSafeFailure("Pickup station list", error);
+		return res.status(500).json({ success: false, message: "We couldn't load the pickup stations right now." });
+	}
+};
+
+/** GET /api/pickup-stations: active stations by state, with each state's delivery fee (public). */
+export const listStationsForCheckout = async (_req: Request, res: Response) => {
+	try {
+		return res.status(200).json({ success: true, data: { states: await listCheckoutStations() } });
+	} catch (error) {
+		logSafeFailure("Pickup station checkout list", error);
 		return res.status(500).json({ success: false, message: "We couldn't load the pickup stations right now." });
 	}
 };

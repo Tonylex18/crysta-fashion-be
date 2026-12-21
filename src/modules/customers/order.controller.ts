@@ -20,6 +20,7 @@ const orderInclude = {
 		},
 	},
 	address: true,
+	pickup: true,
 	totals: true,
 	payment: true,
 	user: { select: { id: true, name: true, email: true } },
@@ -102,6 +103,21 @@ export const mapOrder = (order: any) => {
 				street: order.address.street,
 				landmark: order.address.landmark ?? undefined,
 				phone: order.address.phone,
+			  }
+			: null,
+		pickup: order.pickup
+			? {
+				station_id: order.pickup.stationId ?? null,
+				station_name: order.pickup.stationName,
+				station_address: order.pickup.stationAddress,
+				state: order.pickup.state,
+				city: order.pickup.city,
+				latitude: order.pickup.latitude,
+				longitude: order.pickup.longitude,
+				logistics_name: order.pickup.logisticsName,
+				logistics_phone: order.pickup.logisticsPhone,
+				contact_name: order.pickup.contactName,
+				contact_phone: order.pickup.contactPhone,
 			  }
 			: null,
 		totals: order.totals
@@ -474,7 +490,7 @@ export const cancelOrder = async (req: Request, res: Response) => {
 
 		const order = await prisma.order.findFirst({
 			where: { id },
-			include: { payment: true, totals: true, items: true, address: true, user: { select: { id: true, name: true, email: true } } },
+			include: { payment: true, totals: true, items: true, address: true, pickup: true, user: { select: { id: true, name: true, email: true } } },
 		});
 
 		if (!order) {

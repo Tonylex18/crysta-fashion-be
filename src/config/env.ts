@@ -63,6 +63,8 @@ const envSchema = z.object({
 	TOTP_ENCRYPTION_KEY: optionalText.refine((val) => !val || Buffer.from(val, "base64").length === 32, "TOTP_ENCRYPTION_KEY must be 32 bytes, base64"),
 	// Phone verification by SMS. "true" turns it on; anything else (or unset) leaves it off.
 	PHONE_VERIFICATION_ENABLED: optionalText.refine((val) => !val || /^(true|false)$/i.test(val), "PHONE_VERIFICATION_ENABLED must be true or false"),
+	// Home delivery to a street address. "true" turns it on; otherwise checkout is pickup-only.
+	HOME_DELIVERY_ENABLED: optionalText.refine((val) => !val || /^(true|false)$/i.test(val), "HOME_DELIVERY_ENABLED must be true or false"),
 	// SMS (Termii) for phone verification. Needed in production only when PHONE_VERIFICATION_ENABLED
 	// is true; in development the code is printed instead.
 	TERMII_API_KEY: optionalText,
